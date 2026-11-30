@@ -19,8 +19,8 @@ pub fn verify_signature(secret: &[u8], body: &[u8], sig_header: &str) -> bool {
         return false;
     };
     mac.update(body);
-    let expected = mac.finalize().into_bytes();
-    bool::from(expected.as_slice().ct_eq(&provided))
+    let expected: &[u8] = &mac.finalize().into_bytes();
+    bool::from(expected.ct_eq(&provided))
 }
 
 /// Compute the `sha256=<hex>` header value for a webhook payload (used in tests).

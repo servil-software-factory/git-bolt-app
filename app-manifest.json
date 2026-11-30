@@ -1,7 +1,7 @@
 {
   "name": "git-bolt-enforcer",
   "description": "Enforces git-bolt BLAKE3 commitments on every commit in pull request merge rules.",
-  "url": "https://github.com/devonjonte/git-bolt-app",
+  "url": "https://github.com/servil-software-factory/git-bolt-app",
   "hook_attributes": {
     "url": "https://YOUR-HOST.example.com/webhook",
     "active": true

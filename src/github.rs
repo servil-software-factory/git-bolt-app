@@ -15,6 +15,13 @@ pub struct GitHubAppConfig {
     pub api_base: String,
 }
 
+/// Final check-run output fields sent when completing a GitHub Check Run.
+pub struct CheckRunOutput<'a> {
+    pub conclusion: &'a str,
+    pub title: &'a str,
+    pub summary: &'a str,
+}
+
 #[derive(Serialize)]
 struct JwtClaims {
     iat: u64,
@@ -148,16 +155,14 @@ impl GitHubAppConfig {
         Ok(resp.id)
     }
 
-    /// Complete a Check Run with `conclusion` (`"success"` or `"failure"`), `title`, and Markdown `summary`.
+    /// Complete a Check Run with `output` (`conclusion`, `title`, and Markdown `summary`).
     pub fn complete_check_run(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
         check_run_id: u64,
-        conclusion: &str,
-        title: &str,
-        summary: &str,
+        output: &CheckRunOutput<'_>,
     ) -> Result<(), String> {
         let url = format!(
             "{}/repos/{owner}/{repo}/check-runs/{check_run_id}",
@@ -165,10 +170,10 @@ impl GitHubAppConfig {
         );
         let payload = json!({
             "status": "completed",
-            "conclusion": conclusion,
+            "conclusion": output.conclusion,
             "output": {
-                "title": title,
-                "summary": summary
+                "title": output.title,
+                "summary": output.summary
             }
         });
         http_agent()

@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-use git_bolt_app::github::GitHubAppConfig;
+use git_bolt_app::github::{CheckRunOutput, GitHubAppConfig};
 use git_bolt_app::verify::{fetch_pr_into_bare_repo, verify_pr_commits};
 use git_bolt_app::webhook::{CheckTarget, parse_event, verify_signature};
 use std::collections::{HashMap, VecDeque};
@@ -277,20 +277,25 @@ fn process_target(cfg: &GitHubAppConfig, target: &CheckTarget) -> Result<(), Str
                 &target.owner,
                 &target.repo,
                 check_id,
-                &conclusion,
-                &title,
-                &summary,
+                &CheckRunOutput {
+                    conclusion: &conclusion,
+                    title: &title,
+                    summary: &summary,
+                },
             )?;
         }
         Err(e) => {
+            let summary = format!("Verification failed:\n\n```\n{e}\n```\n");
             let _ = cfg.complete_check_run(
                 &token,
                 &target.owner,
                 &target.repo,
                 check_id,
-                "failure",
-                "git-bolt verification error",
-                &format!("Verification failed:\n\n```\n{e}\n```\n"),
+                &CheckRunOutput {
+                    conclusion: "failure",
+                    title: "git-bolt verification error",
+                    summary: &summary,
+                },
             );
             return Err(e);
         }

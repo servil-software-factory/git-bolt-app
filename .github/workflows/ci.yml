@@ -20,3 +20,10 @@ jobs:
           components: clippy
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Install supply-chain tools (SHA-256 + BLAKE3 verified)
+        run: sh tools/ci-tools.sh cargo-deny cargo-vet
+      - name: Run dependency policy, controls, and unit tests
+        run: |
+          python3 tools/dependency_policy.py
+          python3 tools/dependency_policy.py controls
+          python3 tools/test_dependency_policy.py

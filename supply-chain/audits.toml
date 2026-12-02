@@ -1,0 +1,59 @@
+
+# cargo-vet audits file
+
+[criteria.agent-safe-to-deploy]
+description = """
+Reviewed by an AI coding agent (not a human auditor) to the safe-to-deploy standard:
+no serious security vulnerability to production software exposed to untrusted input.
+Does not imply built-in safe-to-deploy, so downstream importers opt in explicitly via criteria-map.
+"""
+implies = "agent-safe-to-run"
+
+[criteria.agent-safe-to-run]
+description = """
+Reviewed by an AI coding agent (not a human auditor) to the safe-to-run standard:
+safe to compile and run in development, test, or build environments.
+Does not imply built-in safe-to-run, so downstream importers opt in explicitly via criteria-map.
+"""
+
+[[audits.cfg-if]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.0.5"
+notes = "Full line-by-line review of Cargo.toml (build = false, zero default dependencies) and src/lib.rs (100 LOC excluding tests, #![no_std], zero unsafe). Single declarative macro_rules! cfg_if! expanding #[cfg(all(..., not(any(...))))] chains."
+
+[[audits.cpufeatures]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.2.17"
+notes = "Full line-by-line review of src/{lib,x86,aarch64,loongarch64,miri}.rs (665 lines, no_std, no build.rs). Standard CPUID/xgetbv, getauxval(AT_HWCAP), and NUL-checked sysctlbyname probes cached in AtomicU8, matching Mozilla-audited cpufeatures 0.3.1."
+
+[[audits.crypto-common]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.6 -> 0.1.7"
+notes = "Manifest-only change pinning generic-array =0.14.7; zero source changes."
+
+[[audits.digest]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.10.7"
+notes = "Full line-by-line review of src/{lib,digest,mac,core_api.rs,core_api/*}.rs (no_std, forbid(unsafe_code), no build.rs). Pure cryptographic digest/MAC traits and wrappers; MAC comparison delegates to subtle::ConstantTimeEq."
+
+[[audits.getrandom]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.2.17"
+notes = "Line-by-line review of Cargo.toml and all 24 src/*.rs files (1,739 LOC, #![no_std], build = false). Thin OS CSPRNG bindings: Linux/Android SYS_getrandom with sys_fill_exact EINTR/short-read handling and /dev/urandom fallback only after POLLIN on /dev/random (O_CLOEXEC, pthread_mutex_t); macOS/OpenBSD getentropy in 256-byte chunks; Windows BCryptGenRandom in u32::MAX chunks; NetBSD Release/Acquire Weak dlsym or KERN_ARND; Solaris GRND_RANDOM; rdrand CPUID/AMD-family-17h/self_test checks. No network, no unexpected I/O, sound MaybeUninit initialization contract."
+
+[[audits.typenum]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.20.1"
+notes = "Reviewed Cargo.toml (build = false, zero default dependencies) and src/ (no_std, forbid(unsafe_code), zero OS/FS/network/FFI). Pure compile-time type-level integer types, traits, and pre-generated constant/operator definitions."
+
+[[audits.windows-targets]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.52.6"
+notes = "Line-by-line review of Cargo.toml and src/lib.rs (55 LOC, #![no_std], build = false, zero unsafe blocks, no binary artifacts). Single declarative macro_rules! link! expanding to #[link] extern fn declarations; target-specific prebuilt import libraries live in separate windows_* crates which remain exempted."

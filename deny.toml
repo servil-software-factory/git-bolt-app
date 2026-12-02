@@ -1,0 +1,36 @@
+# Supply-chain dependency policy for git-bolt-app.
+# Checked in CI via `python3 tools/dependency_policy.py`.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unsound = "all"
+unmaintained = "all"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/servil-software-factory/git-bolt"]
+
+[licenses]
+version = 2
+include-dev = true
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "TGPPL-1.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8

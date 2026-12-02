@@ -1,20 +1,30 @@
 //! GitHub App JWT authentication and Check Runs API client.
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const CHECK_RUN_NAME: &str = "git-bolt";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 4 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_INTERIM_RESPONSES: usize = 4;
 
 #[derive(Clone)]
 pub struct GitHubAppConfig {
     pub app_id: u64,
     pub private_key_pem: Vec<u8>,
     pub api_base: String,
-    agent: ureq::Agent,
+    tls_config: Arc<ClientConfig>,
 }
 
 #[derive(Serialize)]
@@ -45,28 +55,656 @@ struct CommitPrResp {
     base: CommitPrBase,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Endpoint {
+    https: bool,
+    /// Host without IPv6 brackets (used for DNS lookup and TLS SNI / IP SAN).
+    host: String,
+    /// Exact value for the HTTP/1.1 `Host` header (brackets preserved for IPv6; `:port` if non-default).
+    host_header: String,
+    port: u16,
+    /// Normalized path prefix (either empty or starting with `/` and without trailing `/`).
+    base_path: String,
+}
+
+fn sanitize_preview(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .take(max_chars)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn parse_ascii_u64(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn parse_ascii_u16(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn validate_printable_ascii(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(format!("{label} contains invalid characters"));
+    }
+    Ok(())
+}
+
+fn validate_repo_segment(label: &str, segment: &str) -> Result<(), String> {
+    if segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(format!("invalid {label} path segment"));
+    }
+    Ok(())
+}
+
+fn validate_commit_sha(sha: &str) -> Result<(), String> {
+    if !(sha.len() == 40 || sha.len() == 64)
+        || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("invalid commit SHA path segment".to_string());
+    }
+    Ok(())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn parse_api_base(api_base: &str) -> Result<Endpoint, String> {
+    let (https, rest) = if let Some(r) = api_base.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = api_base.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!(
+            "unsupported api_base scheme: {}",
+            sanitize_preview(api_base, 128)
+        ));
+    };
+
+    let default_port = if https { 443 } else { 80 };
+    let (authority, raw_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+        || !authority.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err("invalid api_base authority".to_string());
+    }
+
+    let (host, port, is_ipv6) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open
+            .find(']')
+            .ok_or_else(|| "unterminated IPv6 literal in api_base".to_string())?;
+        let host_part = &after_open[..close];
+        host_part
+            .parse::<Ipv6Addr>()
+            .map_err(|_| "invalid IPv6 literal in api_base".to_string())?;
+        let tail = &after_open[close + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(port_str) = tail.strip_prefix(':') {
+            parse_port(port_str)?
+        } else {
+            return Err("invalid authority after IPv6 literal".to_string());
+        };
+        (host_part.to_string(), port, true)
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("unbracketed IPv6 literal in api_base".to_string());
+        }
+        (h.to_string(), parse_port(port_str)?, false)
+    } else {
+        (authority.to_string(), default_port, false)
+    };
+
+    if host.is_empty()
+        || (!is_ipv6
+            && !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+    {
+        return Err("invalid host in api_base".to_string());
+    }
+
+    if !https && !is_loopback_host(&host) {
+        return Err("cleartext http:// api_base is permitted only for loopback hosts".to_string());
+    }
+
+    if raw_path.contains('?')
+        || raw_path.contains('#')
+        || raw_path.contains("//")
+        || raw_path.split('/').any(|s| s == "." || s == "..")
+        || !raw_path.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err("invalid base path in api_base".to_string());
+    }
+    let base_path = raw_path.trim_end_matches('/').to_string();
+
+    let host_for_header = if is_ipv6 {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let host_header = if port == default_port {
+        host_for_header
+    } else {
+        format!("{host_for_header}:{port}")
+    };
+
+    Ok(Endpoint {
+        https,
+        host,
+        host_header,
+        port,
+        base_path,
+    })
+}
+
+fn parse_port(port_str: &str) -> Result<u16, String> {
+    let port = parse_ascii_u16(port_str).ok_or_else(|| "invalid port in api_base".to_string())?;
+    if port == 0 {
+        return Err("port 0 is not allowed in api_base".to_string());
+    }
+    Ok(port)
+}
+
+/// A `TcpStream` wrapper that enforces an overall deadline across all reads and writes.
+struct DeadlineStream {
+    inner: TcpStream,
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    fn new(inner: TcpStream, timeout: Duration) -> Self {
+        Self {
+            inner,
+            deadline: Instant::now() + timeout,
+        }
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "HTTP request timed out"))
+    }
+
+    fn map_timeout(err: io::Error) -> io::Error {
+        if matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ) {
+            io::Error::new(io::ErrorKind::TimedOut, "HTTP request timed out")
+        } else {
+            err
+        }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let rem = self.remaining()?;
+        self.inner.set_read_timeout(Some(rem))?;
+        self.inner.read(buf).map_err(Self::map_timeout)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let rem = self.remaining()?;
+        self.inner.set_write_timeout(Some(rem))?;
+        self.inner.write(buf).map_err(Self::map_timeout)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let rem = self.remaining()?;
+        self.inner.set_write_timeout(Some(rem))?;
+        self.inner.flush().map_err(Self::map_timeout)
+    }
+}
+
+fn connect_with_timeout(
+    host: &str,
+    port: u16,
+    require_loopback: bool,
+) -> Result<DeadlineStream, String> {
+    let mut addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for {host}:{port}: {e}"))?
+        .collect();
+    if require_loopback {
+        addrs.retain(|a| a.ip().is_loopback());
+    }
+    if addrs.is_empty() {
+        return Err(if require_loopback {
+            format!("no loopback socket addresses resolved for {host}:{port}")
+        } else {
+            format!("no socket addresses resolved for {host}:{port}")
+        });
+    }
+
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut last_err = None;
+    for (idx, addr) in addrs.iter().enumerate() {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        // Divide remaining connect budget across untried addresses so one blackholed
+        // address (e.g., unreachable IPv6) cannot starve the remaining addresses.
+        let left = (addrs.len() - idx) as u32;
+        let attempt_timeout = remaining
+            .checked_div(left)
+            .unwrap_or(remaining)
+            .max(Duration::from_millis(250))
+            .min(remaining);
+        match TcpStream::connect_timeout(addr, attempt_timeout) {
+            Ok(stream) => return Ok(DeadlineStream::new(stream, HTTP_TIMEOUT)),
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    match last_err {
+        Some(e) => Err(format!("TCP connect to {host}:{port} failed: {e}")),
+        None => Err(format!("TCP connect to {host}:{port} timed out")),
+    }
+}
+
+#[derive(Debug)]
+struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    total_bytes: &mut usize,
+    max_total_bytes: usize,
+    label: &str,
+) -> Result<String, String> {
+    let mut raw = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| format!("reading {label} failed: {e}"))?;
+        if available.is_empty() {
+            return Err(format!("unexpected EOF while reading {label}"));
+        }
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let take = newline_pos.map_or(available.len(), |i| i + 1);
+        *total_bytes = total_bytes
+            .checked_add(take)
+            .ok_or_else(|| format!("{label} exceeds size limit"))?;
+        if *total_bytes > max_total_bytes {
+            return Err(format!("{label} exceeds {max_total_bytes} bytes"));
+        }
+        raw.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline_pos.is_some() {
+            break;
+        }
+    }
+
+    if raw.ends_with(b"\n") {
+        raw.pop();
+    }
+    if raw.ends_with(b"\r") {
+        raw.pop();
+    }
+    String::from_utf8(raw).map_err(|_| format!("{label} is not valid UTF-8"))
+}
+
+fn read_bounded_body<R: Read>(mut reader: R, label: &str) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    let limit = MAX_RESPONSE_BYTES + 1;
+    reader
+        .by_ref()
+        .take(limit)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("reading {label} body failed: {e}"))?;
+    if body.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(format!(
+            "HTTP response body exceeds {MAX_RESPONSE_BYTES} bytes"
+        ));
+    }
+    Ok(body)
+}
+
+fn read_chunked_body<R: BufRead>(
+    reader: &mut R,
+    total_header_bytes: &mut usize,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    loop {
+        let mut line_bytes = 0usize;
+        let line = read_bounded_line(
+            reader,
+            &mut line_bytes,
+            MAX_CHUNK_LINE_BYTES,
+            "HTTP chunk size line",
+        )?;
+        let size_hex = line.split(';').next().unwrap_or("").trim();
+        if size_hex.is_empty()
+            || size_hex.len() > 16
+            || !size_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("invalid HTTP chunk size".to_string());
+        }
+        let chunk_size =
+            u64::from_str_radix(size_hex, 16).map_err(|_| "invalid HTTP chunk size".to_string())?;
+        if chunk_size == 0 {
+            // Consume optional trailer headers until the terminating empty line.
+            loop {
+                let trailer = read_bounded_line(
+                    reader,
+                    total_header_bytes,
+                    MAX_HEADER_BYTES,
+                    "HTTP chunk trailers",
+                )?;
+                if trailer.is_empty() {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+
+        let new_total = (body.len() as u64)
+            .checked_add(chunk_size)
+            .ok_or_else(|| "HTTP chunked response size overflow".to_string())?;
+        if new_total > MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "HTTP response body exceeds {MAX_RESPONSE_BYTES} bytes"
+            ));
+        }
+
+        let start = body.len();
+        body.resize(new_total as usize, 0);
+        reader
+            .read_exact(&mut body[start..])
+            .map_err(|e| format!("reading chunked HTTP response body failed: {e}"))?;
+
+        let mut crlf = [0u8; 2];
+        reader
+            .read_exact(&mut crlf)
+            .map_err(|e| format!("reading HTTP chunk terminator failed: {e}"))?;
+        if crlf != *b"\r\n" {
+            return Err("malformed HTTP chunk terminator".to_string());
+        }
+    }
+}
+
+fn read_http_response<R: Read>(stream: R) -> Result<HttpResponse, String> {
+    let mut reader = BufReader::new(stream);
+    let mut total_header_bytes = 0usize;
+
+    let mut status: u16;
+    let mut content_length: Option<u64>;
+    let mut chunked: bool;
+    let mut interim_count = 0usize;
+
+    loop {
+        let status_line = read_bounded_line(
+            &mut reader,
+            &mut total_header_bytes,
+            MAX_HEADER_BYTES,
+            "HTTP response headers",
+        )?;
+        let mut parts = status_line.splitn(3, ' ');
+        let version = parts
+            .next()
+            .ok_or_else(|| "malformed HTTP status line".to_string())?;
+        if version != "HTTP/1.1" && version != "HTTP/1.0" {
+            return Err(format!(
+                "unsupported HTTP version in status line: {}",
+                sanitize_preview(&status_line, 128)
+            ));
+        }
+        let code_str = parts
+            .next()
+            .ok_or_else(|| "missing HTTP status code".to_string())?;
+        status = parse_ascii_u16(code_str)
+            .filter(|&c| (100..=599).contains(&c))
+            .ok_or_else(|| {
+                format!(
+                    "invalid HTTP status code: {}",
+                    sanitize_preview(code_str, 32)
+                )
+            })?;
+
+        content_length = None;
+        let mut transfer_codings: Vec<String> = Vec::new();
+
+        loop {
+            let line = read_bounded_line(
+                &mut reader,
+                &mut total_header_bytes,
+                MAX_HEADER_BYTES,
+                "HTTP response headers",
+            )?;
+            if line.is_empty() {
+                break;
+            }
+            if line.starts_with([' ', '\t']) {
+                return Err("obsolete HTTP header line folding is not supported".to_string());
+            }
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| "malformed HTTP header line".to_string())?;
+            if name.is_empty() || !name.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                return Err("invalid HTTP header name".to_string());
+            }
+            let value = value.trim();
+
+            if name.eq_ignore_ascii_case("content-length") {
+                let len = parse_ascii_u64(value)
+                    .ok_or_else(|| "invalid Content-Length header".to_string())?;
+                if let Some(prev) = content_length
+                    && prev != len
+                {
+                    return Err("conflicting Content-Length headers".to_string());
+                }
+                content_length = Some(len);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                for coding in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    transfer_codings.push(coding.to_ascii_lowercase());
+                }
+            } else if name.eq_ignore_ascii_case("content-encoding")
+                && !value.is_empty()
+                && !value.eq_ignore_ascii_case("identity")
+            {
+                return Err(format!(
+                    "unsupported Content-Encoding: {}",
+                    sanitize_preview(value, 64)
+                ));
+            }
+        }
+
+        chunked = if transfer_codings.iter().all(|c| c == "identity") {
+            false
+        } else if transfer_codings.last().is_some_and(|c| c == "chunked")
+            && transfer_codings[..transfer_codings.len() - 1]
+                .iter()
+                .all(|c| c == "identity")
+        {
+            true
+        } else {
+            return Err(format!(
+                "unsupported Transfer-Encoding: {}",
+                sanitize_preview(&transfer_codings.join(", "), 64)
+            ));
+        };
+
+        if chunked && content_length.is_some() {
+            return Err(
+                "HTTP response contains both Transfer-Encoding and Content-Length".to_string(),
+            );
+        }
+
+        if (100..200).contains(&status) && status != 101 {
+            interim_count += 1;
+            if interim_count > MAX_INTERIM_RESPONSES {
+                return Err("too many 1xx interim HTTP responses".to_string());
+            }
+            continue;
+        }
+        break;
+    }
+
+    let body = if matches!(status, 204 | 304) {
+        Vec::new()
+    } else if chunked {
+        read_chunked_body(&mut reader, &mut total_header_bytes)?
+    } else if let Some(len) = content_length {
+        if len > MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "HTTP Content-Length {len} exceeds {MAX_RESPONSE_BYTES} bytes"
+            ));
+        }
+        let mut buf = vec![0u8; len as usize];
+        reader
+            .read_exact(&mut buf)
+            .map_err(|e| format!("reading HTTP response body failed: {e}"))?;
+        buf
+    } else {
+        read_bounded_body(reader, "HTTP response")?
+    };
+
+    Ok(HttpResponse { status, body })
+}
+
+fn exchange_http<S: Read + Write>(
+    mut stream: S,
+    request_bytes: &[u8],
+) -> Result<HttpResponse, String> {
+    stream
+        .write_all(request_bytes)
+        .map_err(|e| format!("writing HTTP request failed: {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("flushing HTTP request failed: {e}"))?;
+    read_http_response(stream)
+}
+
+fn build_tls_config() -> Arc<ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Arc::new(
+        ClientConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("rustls safe default TLS protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    )
+}
+
 impl GitHubAppConfig {
     pub fn new(app_id: u64, private_key_pem: Vec<u8>, api_base: String) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(HTTP_TIMEOUT)
-            .build();
         Self {
             app_id,
             private_key_pem,
             api_base,
-            agent,
+            tls_config: build_tls_config(),
         }
     }
 
-    fn request(&self, method: &str, path: &str, bearer: &str) -> ureq::Request {
-        let url = format!("{}{path}", self.api_base.trim_end_matches('/'));
-        self.agent
-            .request(method, &url)
-            .set("Authorization", &format!("Bearer {bearer}"))
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", "git-bolt-app/0.1")
-            .set("X-GitHub-Api-Version", "2022-11-28")
+    /// Sends a single HTTP/1.1 request to `self.api_base`. Redirects (`3xx`) are intentionally
+    /// not followed so `Authorization` headers are never forwarded to another host or URL.
+    fn send_request(
+        &self,
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<Value>,
+        label: &str,
+    ) -> Result<Vec<u8>, String> {
+        validate_printable_ascii("HTTP method", method)?;
+        validate_printable_ascii("HTTP path", path)?;
+        validate_printable_ascii("bearer token", bearer)?;
+        if !path.starts_with('/') {
+            return Err("invalid HTTP request path".to_string());
+        }
+
+        let endpoint = parse_api_base(&self.api_base)?;
+        let full_path = format!("{}{path}", endpoint.base_path);
+        let body_bytes = match body {
+            Some(v) => Some(
+                serde_json::to_vec(&v)
+                    .map_err(|e| format!("serializing {label} JSON body failed: {e}"))?,
+            ),
+            None => None,
+        };
+
+        let mut req = Vec::with_capacity(256 + body_bytes.as_ref().map_or(0, Vec::len));
+        let _ = write!(
+            req,
+            "{method} {full_path} HTTP/1.1\r\n\
+             Host: {}\r\n\
+             Authorization: Bearer {bearer}\r\n\
+             Accept: application/vnd.github+json\r\n\
+             User-Agent: git-bolt-app/0.1\r\n\
+             X-GitHub-Api-Version: 2022-11-28\r\n\
+             Accept-Encoding: identity\r\n\
+             Connection: close\r\n",
+            endpoint.host_header,
+        );
+        if let Some(ref bytes) = body_bytes {
+            let _ = write!(
+                req,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            );
+            req.extend_from_slice(bytes);
+        } else if matches!(method, "POST" | "PATCH" | "PUT") {
+            req.extend_from_slice(b"Content-Length: 0\r\n\r\n");
+        } else {
+            req.extend_from_slice(b"\r\n");
+        }
+
+        let tcp = connect_with_timeout(&endpoint.host, endpoint.port, !endpoint.https)
+            .map_err(|e| format!("{label} failed: {e}"))?;
+        let resp = if endpoint.https {
+            let server_name = ServerName::try_from(endpoint.host.clone()).map_err(|_| {
+                format!("{label} failed: invalid TLS server name {}", endpoint.host)
+            })?;
+            let conn = ClientConnection::new(Arc::clone(&self.tls_config), server_name)
+                .map_err(|e| format!("{label} failed: TLS handshake setup error: {e}"))?;
+            let tls_stream = StreamOwned::new(conn, tcp);
+            exchange_http(tls_stream, &req)
+        } else {
+            exchange_http(tcp, &req)
+        }
+        .map_err(|e| format!("{label} failed: {e}"))?;
+
+        if !(200..300).contains(&resp.status) {
+            let preview = sanitize_preview(&String::from_utf8_lossy(&resp.body), 512);
+            return Err(format!("{label} failed: HTTP {}: {preview}", resp.status));
+        }
+
+        Ok(resp.body)
     }
 
     fn call_json<T: DeserializeOwned>(
@@ -77,14 +715,8 @@ impl GitHubAppConfig {
         body: Option<Value>,
         label: &str,
     ) -> Result<T, String> {
-        let req = self.request(method, path, bearer);
-        let resp = match body {
-            Some(v) => req.send_json(v),
-            None => req.call(),
-        }
-        .map_err(|e| format!("{label} failed: {e}"))?;
-        resp.into_json()
-            .map_err(|e| format!("invalid {label} response: {e}"))
+        let bytes = self.send_request(method, path, bearer, body, label)?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid {label} response: {e}"))
     }
 
     /// Mint a short-lived RS256 App JWT valid for 9 minutes.
@@ -126,6 +758,9 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<Option<(u64, String)>, String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        validate_commit_sha(head_sha)?;
         let prs: Vec<CommitPrResp> = self.call_json(
             "GET",
             &format!("/repos/{owner}/{repo}/commits/{head_sha}/pulls"),
@@ -144,6 +779,9 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<u64, String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        validate_commit_sha(head_sha)?;
         let payload = json!({
             "name": CHECK_RUN_NAME,
             "head_sha": head_sha,
@@ -175,18 +813,266 @@ impl GitHubAppConfig {
         title: &str,
         summary: &str,
     ) -> Result<(), String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
         let payload = json!({
             "status": "completed",
             "conclusion": conclusion,
             "output": { "title": title, "summary": summary }
         });
-        self.request(
+        self.send_request(
             "PATCH",
             &format!("/repos/{owner}/{repo}/check-runs/{check_run_id}"),
             token,
-        )
-        .send_json(payload)
-        .map_err(|e| format!("complete_check_run failed: {e}"))?;
+            Some(payload),
+            "complete_check_run",
+        )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::net::TcpListener;
+    use std::thread;
+
+    const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SHA_B: &str = "1111111111111111111111111111111111111111";
+
+    #[test]
+    fn parses_https_and_http_api_bases_and_rejects_malformed() {
+        let gh = parse_api_base("https://api.github.com").unwrap();
+        assert!(gh.https);
+        assert_eq!(gh.host, "api.github.com");
+        assert_eq!(gh.host_header, "api.github.com");
+        assert_eq!(gh.port, 443);
+        assert_eq!(gh.base_path, "");
+
+        let ghe = parse_api_base("https://ghe.example.com:8443/api/v3/").unwrap();
+        assert!(ghe.https);
+        assert_eq!(ghe.host, "ghe.example.com");
+        assert_eq!(ghe.host_header, "ghe.example.com:8443");
+        assert_eq!(ghe.port, 8443);
+        assert_eq!(ghe.base_path, "/api/v3");
+
+        let v6 = parse_api_base("http://[::1]:8080/prefix").unwrap();
+        assert!(!v6.https);
+        assert_eq!(v6.host, "::1");
+        assert_eq!(v6.host_header, "[::1]:8080");
+        assert_eq!(v6.port, 8080);
+        assert_eq!(v6.base_path, "/prefix");
+
+        // Cleartext HTTP is rejected for non-loopback hosts.
+        assert!(parse_api_base("http://api.github.com").is_err());
+        assert!(parse_api_base("http://192.0.2.1:8080").is_err());
+        assert!(parse_api_base("https://[not-ipv6]:443").is_err());
+        assert!(parse_api_base("https://api.github.com:+443").is_err());
+        assert!(parse_api_base("ftp://api.github.com").is_err());
+        assert!(parse_api_base("https://").is_err());
+        assert!(parse_api_base("https://user@api.github.com").is_err());
+        assert!(parse_api_base("https://api.github.com:0").is_err());
+        assert!(parse_api_base("https://api.github.com\r\nX-Injected: 1").is_err());
+        assert!(parse_api_base("https://api.github.com/api?foo=bar").is_err());
+        assert!(parse_api_base("https://api.github.com/api/../v3").is_err());
+    }
+
+    #[test]
+    fn reads_content_length_chunked_trailers_and_rejects_malformed() {
+        let raw_cl = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"id\":1234}";
+        let resp = read_http_response(Cursor::new(&raw_cl[..])).unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, br#"{"id":1234}"#);
+
+        // Chunked response with 1xx interim, chunk extension, and trailer headers.
+        let raw_chunked = b"HTTP/1.1 100 Continue\r\n\r\n\
+            HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n\
+            4;ext=1\r\n{\"ok\r\n7\r\n\":true}\r\n0\r\nX-Trailer: value\r\n\r\n";
+        let resp = read_http_response(Cursor::new(&raw_chunked[..])).unwrap();
+        assert_eq!(resp.status, 201);
+        assert_eq!(resp.body, br#"{"ok":true}"#);
+
+        // Oversized chunk-size line (via chunk extension) hits the line cap, not hex-digit cap.
+        let mut oversized_chunk =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;".to_vec();
+        oversized_chunk.extend(std::iter::repeat_n(b'a', MAX_CHUNK_LINE_BYTES + 16));
+        oversized_chunk.extend_from_slice(b"\r\n");
+        let err = read_http_response(Cursor::new(oversized_chunk)).unwrap_err();
+        assert!(err.contains("exceeds"), "unexpected error: {err}");
+
+        // Reject '+'-prefixed Content-Length, whitespace before colon, and bad TE ordering.
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nContent-Length: +4\r\n\r\n1234"[..],
+        ))
+        .unwrap_err();
+        assert!(err.contains("Content-Length"), "unexpected error: {err}");
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nContent-Length : 4\r\n\r\n1234"[..],
+        ))
+        .unwrap_err();
+        assert!(err.contains("header name"), "unexpected error: {err}");
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\n"[..],
+        ))
+        .unwrap_err();
+        assert!(err.contains("Transfer-Encoding"), "unexpected error: {err}");
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\n12345"[..],
+        ))
+        .unwrap_err();
+        assert!(err.contains("conflicting"), "unexpected error: {err}");
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"
+                [..],
+        ))
+        .unwrap_err();
+        assert!(
+            err.contains("both Transfer-Encoding and Content-Length"),
+            "unexpected error: {err}"
+        );
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\nab"[..],
+        ))
+        .unwrap_err();
+        assert!(err.contains("Content-Encoding"), "unexpected error: {err}");
+
+        let err = read_http_response(Cursor::new(
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"[..],
+        ))
+        .unwrap_err();
+        assert!(
+            err.contains("response body failed"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn round_trips_get_post_patch_and_rejects_injection_against_local_http_server() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let expected_pr_url = format!("/repos/org/demo/commits/{SHA_A}/pulls");
+
+        let handle = thread::spawn(move || {
+            // 1. GET resolve_pr_for_commit
+            let req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "GET");
+            assert_eq!(req.url(), expected_pr_url);
+            let auth = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Authorization"))
+                .unwrap();
+            assert_eq!(auth.value.as_str(), "Bearer tok-1");
+            req.respond(tiny_http::Response::from_string(format!(
+                r#"[{{"number":9,"base":{{"sha":"{SHA_B}"}}}}]"#
+            )))
+            .unwrap();
+
+            // 2. POST create_check_run
+            let mut req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "POST");
+            assert_eq!(req.url(), "/repos/org/demo/check-runs");
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["name"], CHECK_RUN_NAME);
+            assert_eq!(parsed["status"], "in_progress");
+            req.respond(tiny_http::Response::from_string(r#"{"id":777}"#).with_status_code(201))
+                .unwrap();
+
+            // 3. PATCH complete_check_run
+            let mut req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "PATCH");
+            assert_eq!(req.url(), "/repos/org/demo/check-runs/777");
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["conclusion"], "success");
+            req.respond(tiny_http::Response::from_string(r#"{"id":777}"#))
+                .unwrap();
+
+            // 4. Non-2xx error response
+            let req = server.recv().unwrap();
+            req.respond(
+                tiny_http::Response::from_string(r#"{"message":"Not Found"}"#)
+                    .with_status_code(404),
+            )
+            .unwrap();
+        });
+
+        let cfg = GitHubAppConfig::new(1, Vec::new(), format!("http://{addr}"));
+        let pr = cfg
+            .resolve_pr_for_commit("tok-1", "org", "demo", SHA_A)
+            .unwrap();
+        assert_eq!(pr, Some((9, SHA_B.to_string())));
+
+        let run_id = cfg.create_check_run("tok-1", "org", "demo", SHA_A).unwrap();
+        assert_eq!(run_id, 777);
+
+        cfg.complete_check_run("tok-1", "org", "demo", run_id, "success", "ok", "all good")
+            .unwrap();
+
+        let err = cfg
+            .resolve_pr_for_commit("tok-1", "org", "demo", SHA_B)
+            .unwrap_err();
+        assert!(err.contains("HTTP 404"), "unexpected error: {err}");
+
+        // Reject CRLF header injection, percent-encoded traversal, and bad SHAs before hitting network.
+        assert!(
+            cfg.resolve_pr_for_commit("tok\r\nX-Evil: 1", "org", "demo", SHA_A)
+                .is_err()
+        );
+        assert!(
+            cfg.resolve_pr_for_commit("tok", "../evil", "demo", SHA_A)
+                .is_err()
+        );
+        assert!(
+            cfg.resolve_pr_for_commit("tok", "%2e%2e", "demo", SHA_A)
+                .is_err()
+        );
+        assert!(
+            cfg.resolve_pr_for_commit("tok", "org", "demo%2fextra", SHA_A)
+                .is_err()
+        );
+        assert!(
+            cfg.create_check_run("tok", "org", "demo", "not-a-sha")
+                .is_err()
+        );
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn reads_chunked_response_over_tcp_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 512];
+            while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut tmp).unwrap();
+                assert!(n > 0, "unexpected EOF reading request headers");
+                req_buf.extend_from_slice(&tmp[..n]);
+            }
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                  2\r\n[]\r\n0\r\nX-Done: yes\r\n\r\n",
+            )
+            .unwrap();
+        });
+
+        let cfg = GitHubAppConfig::new(1, Vec::new(), format!("http://{addr}"));
+        let pr = cfg
+            .resolve_pr_for_commit("tok", "org", "demo", SHA_A)
+            .unwrap();
+        assert_eq!(pr, None);
+        handle.join().unwrap();
     }
 }

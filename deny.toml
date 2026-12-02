@@ -13,6 +13,10 @@ unmaintained = "all"
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
+deny = [
+    { crate = "yoke-derive", reason = "banned by supply-chain policy" },
+    { crate = "zlib-rs", reason = "banned by supply-chain policy (trifectatechfoundation/zlib-rs#609)" },
+]
 
 [sources]
 unknown-registry = "deny"

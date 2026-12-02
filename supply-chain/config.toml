@@ -74,10 +74,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.14.5"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.getrandom]]
-version = "0.2.2"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.js-sys]]
 version = "0.3.107"
 criteria = "agent-safe-to-deploy"
@@ -96,10 +92,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.memchr]]
 version = "2.8.3"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.pem]]
-version = "3.0.6"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.r-efi]]
@@ -124,10 +116,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.serde_json]]
 version = "1.0.154"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.simple_asn1]]
-version = "0.6.4"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.syn]]

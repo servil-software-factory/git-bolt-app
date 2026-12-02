@@ -22,11 +22,29 @@ criteria = "agent-safe-to-deploy"
 delta = "1.5.0 -> 1.5.1"
 notes = "Line-by-line review of 1.5.0 -> 1.5.1 diff (tests-only refactor replacing bash script wrap_ignored with self-invoking Rust test harness; zero src/ changes)."
 
+[[audits.bitflags]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.11.1 -> 2.13.2"
+notes = "Line-by-line delta audit: zero unsafe; adds #[bitflags(flag_name = ...)], Flags::all_named(), iter_equal_names(), and const hoisting to reduce generated LLVM IR."
+
+[[audits.blake3-servil-version]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
+notes = "Full line-by-line audit of Cargo.toml, build.rs, build_version.rs, and src/lib.rs: zero unsafe, #![no_std] lib exposing BUILD_VERSION, build script derives git/package build version metadata."
+
 [[audits.cfg-if]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "1.0.5"
 notes = "Full line-by-line review of Cargo.toml (build = false, zero default dependencies) and src/lib.rs (100 LOC excluding tests, #![no_std], zero unsafe). Single declarative macro_rules! cfg_if! expanding #[cfg(all(..., not(any(...))))] chains."
+
+[[audits.cmake]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.49 -> 0.1.58"
+notes = "Line-by-line delta audit (plus adversarial review): sound Windows GetFullPathNameW FFI with raw-dylib and fallback on race/error, bundled MSVC cmake fallback when absent from PATH, -B for CMake >= 3.13, macOS FIFO jobserver gating, no_default_flags."
 
 [[audits.cpufeatures]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -64,6 +82,12 @@ criteria = "agent-safe-to-deploy"
 delta = "2.3.0 -> 2.5.0"
 notes = "Line-by-line delta audit: zero unsafe; adds f32/f64_inclusive, const fn Rng::with_seed, updates wasm getrandom to 0.4."
 
+[[audits.find-msvc-tools]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.1.16"
+notes = "Full line-by-line audit (plus adversarial review; build-time helper only): 0.1.16 fixes 0.1.11 null empty BSTR UB and COM infinite loop (cc-rs#2119); caveats: legacy HKLM registry::Iter continues after RegEnumKeyExW error (fixed upstream in cc-rs#2142) and vs_instances COM/BSTR code runs only during Windows builds."
+
 [[audits.form_urlencoded]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -75,6 +99,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.2.17"
 notes = "Line-by-line review of Cargo.toml and all 24 src/*.rs files (1,739 LOC, #![no_std], build = false). Thin OS CSPRNG bindings: Linux/Android SYS_getrandom with sys_fill_exact EINTR/short-read handling and /dev/urandom fallback only after POLLIN on /dev/random (O_CLOEXEC, pthread_mutex_t); macOS/OpenBSD getentropy in 256-byte chunks; Windows BCryptGenRandom in u32::MAX chunks; NetBSD Release/Acquire Weak dlsym or KERN_ARND; Solaris GRND_RANDOM; rdrand CPUID/AMD-family-17h/self_test checks. No network, no unexpected I/O, sound MaybeUninit initialization contract."
+
+[[audits.icu_provider]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.1.1 -> 2.4.0"
+notes = '''Line-by-line delta audit (plus adversarial review): allows non-leading/non-trailing/non-doubled '/' in DataMarkerAttributes (still ASCII-only, no '.' or '\'), replaces Box transmute with sound repr(transparent) Box::from_raw(Box::into_raw(...) as *mut Self), EarlyExitCursor, Index32 VarZeroSlice.'''
 
 [[audits.idna_adapter]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -154,6 +184,12 @@ criteria = "agent-safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "Line-by-line delta audit: zero unsafe; migrates syn 2 -> 3 AST types, replaces iterator chains with explicit loops and let-else, explicit Result match arms."
 
+[[audits.simd-adler32]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.3.7 -> 0.3.10"
+notes = "Line-by-line delta audit (plus adversarial review): adds Chromium-style NEON Adler-32 statically gated on target_feature=neon (u16/u32 accumulator bounds verified within NMAX=5552, CHUNK_SIZE=5536, in-bounds 32B loads, full update loop reduction verified); tightens wasm64 cfg."
+
 [[audits.slab]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -172,6 +208,12 @@ criteria = "agent-safe-to-deploy"
 delta = "0.13.2 -> 0.14.0"
 notes = "Line-by-line review of 0.13.2 -> 0.14.0 diff: updates to syn 3 (adds empty attrs: Vec::new() on constructed PredicateType/TypePath), replaces manual loop with slice::fill(true), MSRV 1.71."
 
+[[audits.tinystr]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.8.1 -> 0.8.5"
+notes = "Line-by-line delta audit (plus adversarial review): fixes UB in from_utf8_lossy/from_utf16_lossy by asserting non-null ASCII replacement byte, removes transmutes from Aligned4/Aligned8 helpers with verified <=0x7F SWAR bounds, adds new_unsigned_decimal (bounds-checked incl. N=0) and serde_core visit_str."
+
 [[audits.typenum]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -183,6 +225,18 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.9.4 -> 0.9.5"
 notes = "Line-by-line review of 0.9.4 -> 0.9.5 diff: documentation comments and manifest metadata only; zero runtime code changes."
+
+[[audits.wasm-bindgen-macro]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.2.130"
+notes = "Full line-by-line audit of Cargo.toml, src/lib.rs (63 LOC), and src/worker.js: build = false, zero unsafe; thin proc-macro delegation to wasm-bindgen-macro-support."
+
+[[audits.wasm-bindgen-shared]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.2.92 -> 0.2.130"
+notes = "Line-by-line delta audit: zero unsafe, #![no_std]; extends wire-schema AST and opcode constants (tys.rs), adds JS identifier/symbol escaping helpers, and hashes src/lib.rs + src/tys.rs in build.rs."
 
 [[audits.windows-targets]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -213,3 +267,9 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "1.4.2 -> 1.5.0"
 notes = "Line-by-line review of 1.4.2 -> 1.5.0 diff (#![forbid(unsafe_code)]): Edition 2024, MSRV 1.85, adds #[allow(unused_variables, unused_assignments)] on generated arms for Rust 1.92 warnings, assert!/format-arg cleanups."
+
+[[audits.zerovec-derive]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.11.2 -> 0.11.7"
+notes = "Line-by-line delta audit (plus adversarial review): fixes 3 soundness bugs (sparse-enum validate_bytes & new_from_u8, ULE per-chunk bytes_one validation, and VarULE from_bytes_unchecked raw slice_from_raw_parts provenance icu4x#6723); FatPtr repr(C) with const size/align asserts."

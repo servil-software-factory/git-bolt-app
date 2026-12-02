@@ -196,6 +196,12 @@ criteria = "agent-safe-to-deploy"
 delta = "0.2.16 -> 0.2.18"
 notes = "Line-by-line delta audit: zero unsafe added; adds ?Sized bound to MustNotImplDrop blanket impl so always-unsized types cannot implement Drop alongside pin_project!."
 
+[[audits.pin-project-lite]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.2.18 -> 0.2.19"
+notes = "Line-by-line delta audit of src/lib.rs (fixes yanked 0.2.15-0.2.18 soundness holes): forbids combining project_replace with PinnedDrop, enforces invariant type match between struct and PinnedDrop impl, and adds compile-time GeneratedDrop/DetectDrop/verify_drop guard so #[cfg]-stripped PinnedDrop attrs cannot silently permit a handwritten Drop. Only unsafe is the marker trait GeneratedDrop<()> and its generated impl inside pin_project's own Drop body."
+
 [[audits.potential_utf]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"

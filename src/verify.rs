@@ -205,7 +205,38 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn run_git_capture(dir: Option<&Path>, args: &[&str], token: Option<&str>) -> Result<String, String> {
+pub(crate) fn run_git_capture(
+    dir: Option<&Path>,
+    args: &[&str],
+    token: Option<&str>,
+) -> Result<String, String> {
+    run_git_capture_with_env(dir, args, token, &[])
+}
+
+pub(crate) fn run_git_capture_with_env(
+    dir: Option<&Path>,
+    args: &[&str],
+    token: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Result<String, String> {
+    let out = run_git_output_with_env(dir, args, token, extra_env)?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {:?} failed ({}): {}",
+            args,
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) fn run_git_output_with_env(
+    dir: Option<&Path>,
+    args: &[&str],
+    token: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     if let Some(d) = dir {
         cmd.arg("-C").arg(d);
@@ -225,6 +256,9 @@ fn run_git_capture(dir: Option<&Path>, args: &[&str], token: Option<&str>) -> Re
         cmd.env("GIT_CONFIG_COUNT", "1");
         cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
         cmd.env("GIT_CONFIG_VALUE_0", "");
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
     }
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
@@ -249,16 +283,7 @@ fn run_git_capture(dir: Option<&Path>, args: &[&str], token: Option<&str>) -> Re
             }
         }
     }
-    let out = child
+    child
         .wait_with_output()
-        .map_err(|e| format!("collect git output failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {:?} failed ({}): {}",
-            args,
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| format!("collect git output failed: {e}"))
 }

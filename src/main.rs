@@ -8,12 +8,16 @@
 //! Optional environment variables:
 //! - `BIND_ADDR` (default: `0.0.0.0:8080`)
 //! - `GITHUB_API_BASE` (default: `https://api.github.com`)
+//! - `ENABLE_MERGE_STAMPING` (`1` or `true` to enable opt-in `/bolt-merge` merge-time stamping; default off)
 
 #![forbid(unsafe_code)]
 
-use git_bolt_app::github::GitHubAppConfig;
+use git_bolt_app::github::{GitHubAppConfig, can_merge_permission, validate_pr_mergeable};
+use git_bolt_app::merge::{MergeRequest, execute_github_merge, sanitize_comment_error};
 use git_bolt_app::verify::{fetch_pr_into_bare_repo, verify_pr_commits};
-use git_bolt_app::webhook::{CheckTarget, parse_event, verify_signature};
+use git_bolt_app::webhook::{
+    CheckTarget, MergeCommand, WebhookJob, parse_webhook_job, verify_signature,
+};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -93,9 +97,12 @@ fn run() -> Result<(), String> {
     let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
     let api_base =
         env::var("GITHUB_API_BASE").unwrap_or_else(|_| "https://api.github.com".to_string());
+    let merge_stamping_enabled = env::var("ENABLE_MERGE_STAMPING")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
 
     let cfg = Arc::new(GitHubAppConfig::new(app_id, private_key_pem, api_base));
-    let (tx, rx) = mpsc::sync_channel::<CheckTarget>(MAX_QUEUE_LEN);
+    let (tx, rx) = mpsc::sync_channel::<WebhookJob>(MAX_QUEUE_LEN);
     let rx = Arc::new(Mutex::new(rx));
     let deliveries = DeliveryCache::new();
 
@@ -104,21 +111,35 @@ fn run() -> Result<(), String> {
         let rx_w = Arc::clone(&rx);
         thread::spawn(move || {
             loop {
-                let Ok(target) = rx_w.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
+                let Ok(job) = rx_w.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
                     break;
                 };
-                if let Err(e) = process_target(&cfg_w, &target) {
-                    eprintln!(
-                        "git-bolt-app: error processing {}/{}@{}: {e}",
-                        target.owner, target.repo, target.head_sha
-                    );
+                match job {
+                    WebhookJob::Check(target) => {
+                        if let Err(e) = process_target(&cfg_w, &target) {
+                            eprintln!(
+                                "git-bolt-app: error processing check {}/{}@{}: {e}",
+                                target.owner, target.repo, target.head_sha
+                            );
+                        }
+                    }
+                    WebhookJob::MergeCommand(cmd) => {
+                        if let Err(e) = process_merge_command(&cfg_w, &cmd) {
+                            eprintln!(
+                                "git-bolt-app: error processing merge {}/{}#{}: {e}",
+                                cmd.owner, cmd.repo, cmd.pr_number
+                            );
+                        }
+                    }
                 }
             }
         });
     }
 
     let server = Server::http(&bind_addr).map_err(|e| format!("bind {bind_addr}: {e}"))?;
-    eprintln!("git-bolt-app listening on {bind_addr} (app_id={app_id}, workers={WORKER_COUNT})");
+    eprintln!(
+        "git-bolt-app listening on {bind_addr} (app_id={app_id}, workers={WORKER_COUNT}, merge_stamping={merge_stamping_enabled})"
+    );
 
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
@@ -182,9 +203,15 @@ fn run() -> Result<(), String> {
             continue;
         }
 
-        match parse_event(&event_name, &body) {
-            Ok(Some(target)) => {
-                if tx.try_send(target).is_ok() {
+        match parse_webhook_job(&event_name, &body) {
+            Ok(Some(WebhookJob::MergeCommand(_))) if !merge_stamping_enabled => {
+                let _ = req.respond(
+                    Response::from_string("merge stamping disabled\n")
+                        .with_status_code(StatusCode(200)),
+                );
+            }
+            Ok(Some(job)) => {
+                if tx.try_send(job).is_ok() {
                     let _ = req.respond(
                         Response::from_string("accepted\n").with_status_code(StatusCode(202)),
                     );
@@ -284,5 +311,63 @@ fn process_target(cfg: &GitHubAppConfig, target: &CheckTarget) -> Result<(), Str
     match err {
         Some(e) => Err(e),
         None => complete_res,
+    }
+}
+
+fn process_merge_command(cfg: &GitHubAppConfig, cmd: &MergeCommand) -> Result<(), String> {
+    let token = cfg.installation_token(cmd.installation_id)?;
+    let perm = cfg.get_collaborator_permission(&token, &cmd.owner, &cmd.repo, &cmd.commenter)?;
+    if !can_merge_permission(&perm) {
+        // Silently refuse unauthorized commenters (no reply comment, avoiding spam amplification).
+        return Err(format!(
+            "commenter @{} has permission {perm:?}, not authorized to merge",
+            cmd.commenter
+        ));
+    }
+
+    let outcome = (|| -> Result<String, String> {
+        let pr = cfg.get_pull_request(&token, &cmd.owner, &cmd.repo, cmd.pr_number)?;
+        validate_pr_mergeable(&pr, cmd.expected_head_sha.as_deref())?;
+
+        let work_dir = tempfile::Builder::new()
+            .prefix("git-bolt-merge-")
+            .tempdir()
+            .map_err(|e| format!("create temp dir: {e}"))?;
+        let bot_email = format!("{}+git-bolt-app[bot]@users.noreply.github.com", cfg.app_id);
+        let req = MergeRequest {
+            pr_number: cmd.pr_number,
+            base_ref: &pr.base_ref,
+            expected_base_sha: &pr.base_sha,
+            expected_head_sha: &pr.head_sha,
+            title: &pr.title,
+            commenter: &cmd.commenter,
+            mode: cmd.mode,
+            bot_name: "git-bolt-app[bot]",
+            bot_email: &bot_email,
+        };
+        let res = execute_github_merge(work_dir.path(), &cmd.clone_url, &token, &req, || {
+            let live = cfg.get_pull_request(&token, &cmd.owner, &cmd.repo, cmd.pr_number)?;
+            validate_pr_mergeable(&live, Some(&pr.head_sha))?;
+            if live.base_ref != pr.base_ref || live.base_sha != pr.base_sha {
+                return Err(format!(
+                    "pull request #{} base changed while preparing merge; re-run `/bolt-merge`",
+                    cmd.pr_number
+                ));
+            }
+            Ok(())
+        })?;
+        Ok(res.to_comment_markdown(&pr.base_ref, &cmd.commenter))
+    })();
+
+    match outcome {
+        Ok(comment) => {
+            cfg.post_issue_comment(&token, &cmd.owner, &cmd.repo, cmd.pr_number, &comment)
+        }
+        Err(e) => {
+            let safe = sanitize_comment_error(&e);
+            let msg = format!("`/bolt-merge` refused:\n\n```\n{safe}\n```\n");
+            let _ = cfg.post_issue_comment(&token, &cmd.owner, &cmd.repo, cmd.pr_number, &msg);
+            Err(e)
+        }
     }
 }

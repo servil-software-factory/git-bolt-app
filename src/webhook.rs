@@ -65,6 +65,49 @@ pub fn is_valid_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Validate a GitHub username/login (`[A-Za-z0-9-]`, non-empty, no leading/trailing `-`).
+/// Intentionally rejects `[bot]` logins so bot comments cannot trigger recursive merge loops.
+pub fn is_valid_github_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 39
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Validate a Git branch name (`refs/heads/<name>`) against Git ref-format rules.
+pub fn is_valid_branch_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name == "@"
+    {
+        return false;
+    }
+    if name.bytes().any(|b| {
+        b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+    }) {
+        return false;
+    }
+    for component in name.split('/') {
+        if component.is_empty()
+            || component.starts_with('.')
+            || component.ends_with(".lock")
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Validate that `clone_url` is a safe `https://github.com/<owner>/<repo>[.git]` URL.
 pub fn is_valid_github_clone_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://github.com/") else {
@@ -92,6 +135,45 @@ pub struct CheckTarget {
     pub pr_number: Option<u64>,
     pub base_sha: Option<String>,
     pub head_sha: String,
+}
+
+/// Merge mode requested by a `/bolt-merge` pull request comment command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMode {
+    /// Two-parent non-fast-forward merge commit (`git merge --no-ff`).
+    Merge,
+    /// Single-parent squash commit (`git merge --squash`).
+    Squash,
+}
+
+impl MergeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+        }
+    }
+}
+
+/// Normalized merge-time stamping command parsed from an `issue_comment` webhook on a PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCommand {
+    pub installation_id: u64,
+    pub owner: String,
+    pub repo: String,
+    pub clone_url: String,
+    pub pr_number: u64,
+    pub commenter: String,
+    pub mode: MergeMode,
+    /// Optional 40-hex PR head SHA pin (`/bolt-merge [squash] <sha>`) to guard against races.
+    pub expected_head_sha: Option<String>,
+}
+
+/// Work item dispatched from a verified GitHub webhook event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookJob {
+    Check(CheckTarget),
+    MergeCommand(MergeCommand),
 }
 
 #[derive(Deserialize)]
@@ -153,6 +235,62 @@ struct RerequestEvent {
     check_run: Option<RerequestObj>,
 }
 
+#[derive(Deserialize)]
+struct IssueRef {
+    number: u64,
+    pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CommentRef {
+    body: String,
+    user: OwnerRef,
+}
+
+#[derive(Deserialize)]
+struct IssueCommentEvent {
+    action: String,
+    installation: Option<InstallationRef>,
+    repository: RepoRef,
+    issue: IssueRef,
+    comment: CommentRef,
+}
+
+/// Parse an optional `/bolt-merge` command from the FIRST non-empty line of a PR comment.
+///
+/// Supported forms:
+/// - `/bolt-merge`
+/// - `/bolt-merge merge [<40-hex-head-sha>]`
+/// - `/bolt-merge squash [<40-hex-head-sha>]`
+/// - `/bolt-merge <40-hex-head-sha>`
+///
+/// Only the first non-empty line is inspected so quoting `/bolt-merge` inside a discussion
+/// paragraph never triggers an accidental merge.
+pub fn parse_merge_command_body(body: &str) -> Option<Result<(MergeMode, Option<String>), String>> {
+    let first_line = body.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let tokens: Vec<&str> = first_line.split_ascii_whitespace().collect();
+    if tokens.first().copied() != Some("/bolt-merge") {
+        return None;
+    }
+    match tokens.as_slice() {
+        ["/bolt-merge"] | ["/bolt-merge", "merge"] => Some(Ok((MergeMode::Merge, None))),
+        ["/bolt-merge", "squash"] => Some(Ok((MergeMode::Squash, None))),
+        ["/bolt-merge", sha] if is_valid_sha(sha) => {
+            Some(Ok((MergeMode::Merge, Some(sha.to_ascii_lowercase()))))
+        }
+        ["/bolt-merge", "merge", sha] if is_valid_sha(sha) => {
+            Some(Ok((MergeMode::Merge, Some(sha.to_ascii_lowercase()))))
+        }
+        ["/bolt-merge", "squash", sha] if is_valid_sha(sha) => {
+            Some(Ok((MergeMode::Squash, Some(sha.to_ascii_lowercase()))))
+        }
+        _ => Some(Err(
+            "invalid /bolt-merge command; expected `/bolt-merge [merge|squash] [<40-hex-head-sha>]`"
+                .to_string(),
+        )),
+    }
+}
+
 fn build_target(
     event_name: &str,
     installation: Option<InstallationRef>,
@@ -185,6 +323,45 @@ fn build_target(
         base_sha,
         head_sha,
     })
+}
+
+/// Parse a GitHub webhook event into a `WebhookJob` (either a PR verification check or an
+/// opt-in `/bolt-merge` pull request command).
+pub fn parse_webhook_job(event_name: &str, body: &[u8]) -> Result<Option<WebhookJob>, String> {
+    if event_name == "issue_comment" {
+        let ev: IssueCommentEvent = serde_json::from_slice(body)
+            .map_err(|e| format!("invalid issue_comment payload: {e}"))?;
+        if ev.action != "created" || ev.issue.pull_request.is_none() {
+            return Ok(None);
+        }
+        let Some(cmd_res) = parse_merge_command_body(&ev.comment.body) else {
+            return Ok(None);
+        };
+        let (mode, expected_head_sha) = cmd_res?;
+        let inst = ev
+            .installation
+            .ok_or_else(|| "issue_comment event missing installation.id".to_string())?;
+        if !is_valid_github_clone_url(&ev.repository.clone_url) {
+            return Err(format!(
+                "rejected non-GitHub clone_url: {}",
+                ev.repository.clone_url
+            ));
+        }
+        if !is_valid_github_login(&ev.comment.user.login) {
+            return Err("issue_comment event contains invalid or bot commenter login".to_string());
+        }
+        return Ok(Some(WebhookJob::MergeCommand(MergeCommand {
+            installation_id: inst.id,
+            owner: ev.repository.owner.login,
+            repo: ev.repository.name,
+            clone_url: ev.repository.clone_url,
+            pr_number: ev.issue.number,
+            commenter: ev.comment.user.login,
+            mode,
+            expected_head_sha,
+        })));
+    }
+    Ok(parse_event(event_name, body)?.map(WebhookJob::Check))
 }
 
 /// Parse a GitHub webhook event into a `CheckTarget` if it requires running `git-bolt` verification.

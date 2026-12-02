@@ -55,6 +55,92 @@ struct CommitPrResp {
     base: CommitPrBase,
 }
 
+#[derive(Deserialize)]
+struct PermissionResp {
+    permission: String,
+}
+
+#[derive(Deserialize)]
+struct PrBranchRef {
+    #[serde(rename = "ref")]
+    ref_name: String,
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct PullRequestResp {
+    number: u64,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    mergeable: Option<bool>,
+    #[serde(default)]
+    mergeable_state: Option<String>,
+    title: String,
+    base: PrBranchRef,
+    head: PrBranchRef,
+}
+
+/// Metadata for a pull request retrieved from the GitHub REST API before merge-time stamping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestDetails {
+    pub number: u64,
+    pub state: String,
+    pub draft: bool,
+    pub mergeable: Option<bool>,
+    pub mergeable_state: String,
+    pub title: String,
+    pub base_ref: String,
+    pub base_sha: String,
+    pub head_sha: String,
+}
+
+/// Validate that a pull request is currently open, non-draft, cleanly mergeable with all
+/// required checks/reviews satisfied (`mergeable == Some(true)` and `mergeable_state` is
+/// `"clean"` or `"has_hooks"`), and optionally matches an expected head SHA.
+pub fn validate_pr_mergeable(
+    pr: &PullRequestDetails,
+    expected_head_sha: Option<&str>,
+) -> Result<(), String> {
+    if pr.state != "open" {
+        return Err(format!(
+            "pull request #{} is not open (state: {})",
+            pr.number, pr.state
+        ));
+    }
+    if pr.draft {
+        return Err(format!(
+            "pull request #{} is a draft; mark it ready for review before merging",
+            pr.number
+        ));
+    }
+    if let Some(exp) = expected_head_sha
+        && !exp.eq_ignore_ascii_case(&pr.head_sha)
+    {
+        return Err(format!(
+            "pull request #{} head is `{}`, which does not match pinned `{}`",
+            pr.number, pr.head_sha, exp
+        ));
+    }
+    match (pr.mergeable, pr.mergeable_state.as_str()) {
+        (Some(true), "clean" | "has_hooks") => Ok(()),
+        (None, _) | (_, "unknown" | "") => Err(format!(
+            "GitHub is still computing mergeability for pull request #{}; retry `/bolt-merge` shortly",
+            pr.number
+        )),
+        (_, state) => Err(format!(
+            "pull request #{} is not cleanly mergeable (mergeable={:?}, mergeable_state={state:?}); required reviews, status checks, or conflict resolution must pass first",
+            pr.number, pr.mergeable
+        )),
+    }
+}
+
+/// Return `true` only for GitHub collaborator permission levels authorized to merge PRs.
+pub fn can_merge_permission(permission: &str) -> bool {
+    matches!(permission, "admin" | "maintain" | "write")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Endpoint {
     https: bool,
@@ -829,6 +915,93 @@ impl GitHubAppConfig {
         )?;
         Ok(())
     }
+
+    /// Query a GitHub user's repository collaborator permission (`admin`, `maintain`, `write`,
+    /// `triage`, `read`, or `none`).
+    pub fn get_collaborator_permission(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        username: &str,
+    ) -> Result<String, String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        if !crate::webhook::is_valid_github_login(username) {
+            return Err("invalid username path segment".to_string());
+        }
+        let resp: PermissionResp = self.call_json(
+            "GET",
+            &format!("/repos/{owner}/{repo}/collaborators/{username}/permission"),
+            token,
+            None,
+            "get_collaborator_permission",
+        )?;
+        Ok(resp.permission)
+    }
+
+    /// Fetch pull request state, draft flag, title, `base.ref`, `base.sha`, and `head.sha`.
+    pub fn get_pull_request(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        pr_number: u64,
+    ) -> Result<PullRequestDetails, String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        let resp: PullRequestResp = self.call_json(
+            "GET",
+            &format!("/repos/{owner}/{repo}/pulls/{pr_number}"),
+            token,
+            None,
+            "get_pull_request",
+        )?;
+        if !crate::webhook::is_valid_branch_name(&resp.base.ref_name) {
+            return Err(format!(
+                "invalid pull request base.ref: {}",
+                sanitize_preview(&resp.base.ref_name, 128)
+            ));
+        }
+        if !crate::webhook::is_valid_sha(&resp.base.sha)
+            || !crate::webhook::is_valid_sha(&resp.head.sha)
+        {
+            return Err("pull request response contained invalid base or head SHA".to_string());
+        }
+        Ok(PullRequestDetails {
+            number: resp.number,
+            state: resp.state,
+            draft: resp.draft,
+            mergeable: resp.mergeable,
+            mergeable_state: resp.mergeable_state.unwrap_or_default(),
+            title: resp.title,
+            base_ref: resp.base.ref_name,
+            base_sha: resp.base.sha.to_ascii_lowercase(),
+            head_sha: resp.head.sha.to_ascii_lowercase(),
+        })
+    }
+
+    /// Post a Markdown comment on a pull request / issue thread.
+    pub fn post_issue_comment(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        pr_number: u64,
+        body: &str,
+    ) -> Result<(), String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        let payload = json!({ "body": body });
+        self.send_request(
+            "POST",
+            &format!("/repos/{owner}/{repo}/issues/{pr_number}/comments"),
+            token,
+            Some(payload),
+            "post_issue_comment",
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1073,6 +1246,108 @@ mod tests {
             .resolve_pr_for_commit("tok", "org", "demo", SHA_A)
             .unwrap();
         assert_eq!(pr, None);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn merge_api_endpoints_and_permission_validation() {
+        assert!(can_merge_permission("admin"));
+        assert!(can_merge_permission("maintain"));
+        assert!(can_merge_permission("write"));
+        assert!(!can_merge_permission("triage"));
+        assert!(!can_merge_permission("read"));
+        assert!(!can_merge_permission("none"));
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = thread::spawn(move || {
+            // 1. GET collaborator permission
+            let req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "GET");
+            assert_eq!(req.url(), "/repos/org/demo/collaborators/alice/permission");
+            req.respond(tiny_http::Response::from_string(
+                r#"{"permission":"maintain"}"#,
+            ))
+            .unwrap();
+
+            // 2. GET pull request details
+            let req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "GET");
+            assert_eq!(req.url(), "/repos/org/demo/pulls/42");
+            req.respond(tiny_http::Response::from_string(format!(
+                r#"{{"number":42,"state":"open","draft":false,"mergeable":true,"mergeable_state":"clean","title":"Add feature","base":{{"ref":"main","sha":"{SHA_B}"}},"head":{{"ref":"feat","sha":"{SHA_A}"}}}}"#
+            )))
+            .unwrap();
+
+            // 3. POST issue comment
+            let mut req = server.recv().unwrap();
+            assert_eq!(req.method().as_str(), "POST");
+            assert_eq!(req.url(), "/repos/org/demo/issues/42/comments");
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["body"], "Merged cleanly");
+            req.respond(tiny_http::Response::from_string(r#"{"id":1}"#).with_status_code(201))
+                .unwrap();
+
+            // 4. GET pull request with invalid base.ref rejected
+            let req = server.recv().unwrap();
+            req.respond(tiny_http::Response::from_string(format!(
+                r#"{{"number":43,"state":"open","draft":false,"mergeable":true,"mergeable_state":"clean","title":"Bad","base":{{"ref":"../escape","sha":"{SHA_B}"}},"head":{{"ref":"feat","sha":"{SHA_A}"}}}}"#
+            )))
+            .unwrap();
+        });
+
+        let cfg = GitHubAppConfig::new(1, Vec::new(), format!("http://{addr}"));
+        let perm = cfg
+            .get_collaborator_permission("tok-1", "org", "demo", "alice")
+            .unwrap();
+        assert_eq!(perm, "maintain");
+
+        let pr = cfg.get_pull_request("tok-1", "org", "demo", 42).unwrap();
+        assert_eq!(pr.number, 42);
+        assert_eq!(pr.state, "open");
+        assert!(!pr.draft);
+        assert_eq!(pr.mergeable, Some(true));
+        assert_eq!(pr.mergeable_state, "clean");
+        assert_eq!(pr.base_ref, "main");
+        assert_eq!(pr.base_sha, SHA_B);
+        assert_eq!(pr.head_sha, SHA_A);
+        validate_pr_mergeable(&pr, Some(SHA_A)).unwrap();
+        assert!(validate_pr_mergeable(&pr, Some(SHA_B)).is_err());
+
+        let mut blocked = pr.clone();
+        blocked.mergeable_state = "blocked".to_string();
+        assert!(validate_pr_mergeable(&blocked, None).is_err());
+        let mut unknown = pr.clone();
+        unknown.mergeable = None;
+        unknown.mergeable_state = "unknown".to_string();
+        assert!(validate_pr_mergeable(&unknown, None).is_err());
+        let mut draft = pr.clone();
+        draft.draft = true;
+        assert!(validate_pr_mergeable(&draft, None).is_err());
+        let mut closed = pr.clone();
+        closed.state = "closed".to_string();
+        assert!(validate_pr_mergeable(&closed, None).is_err());
+
+        cfg.post_issue_comment("tok-1", "org", "demo", 42, "Merged cleanly")
+            .unwrap();
+
+        let err = cfg
+            .get_pull_request("tok-1", "org", "demo", 43)
+            .unwrap_err();
+        assert!(err.contains("invalid pull request base.ref"), "{err}");
+
+        // Reject bot logins and traversal usernames before hitting network.
+        assert!(
+            cfg.get_collaborator_permission("tok", "org", "demo", "dependabot[bot]")
+                .is_err()
+        );
+        assert!(
+            cfg.get_collaborator_permission("tok", "org", "demo", "../admin")
+                .is_err()
+        );
+
         handle.join().unwrap();
     }
 }

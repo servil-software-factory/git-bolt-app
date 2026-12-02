@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod github;
+pub mod merge;
 pub mod verify;
 pub mod webhook;

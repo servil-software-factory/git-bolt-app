@@ -71,7 +71,9 @@ pub fn is_valid_github_clone_url(url: &str) -> bool {
         return false;
     };
     if rest.is_empty()
-        || rest.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || rest
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
         || rest.contains("..")
     {
         return false;
@@ -136,33 +138,53 @@ struct MinimalPr {
 }
 
 #[derive(Deserialize)]
-struct CheckSuiteObj {
+struct RerequestObj {
     head_sha: String,
     #[serde(default)]
     pull_requests: Vec<MinimalPr>,
 }
 
 #[derive(Deserialize)]
-struct CheckSuiteEvent {
+struct RerequestEvent {
     action: String,
     installation: Option<InstallationRef>,
     repository: RepoRef,
-    check_suite: CheckSuiteObj,
+    check_suite: Option<RerequestObj>,
+    check_run: Option<RerequestObj>,
 }
 
-#[derive(Deserialize)]
-struct CheckRunObj {
+fn build_target(
+    event_name: &str,
+    installation: Option<InstallationRef>,
+    repository: RepoRef,
+    pr_number: Option<u64>,
+    base_sha: Option<String>,
     head_sha: String,
-    #[serde(default)]
-    pull_requests: Vec<MinimalPr>,
-}
-
-#[derive(Deserialize)]
-struct CheckRunEvent {
-    action: String,
-    installation: Option<InstallationRef>,
-    repository: RepoRef,
-    check_run: CheckRunObj,
+) -> Result<CheckTarget, String> {
+    let inst = installation.ok_or_else(|| format!("{event_name} event missing installation.id"))?;
+    if !is_valid_github_clone_url(&repository.clone_url) {
+        return Err(format!(
+            "rejected non-GitHub clone_url: {}",
+            repository.clone_url
+        ));
+    }
+    if !is_valid_sha(&head_sha) {
+        return Err(format!("{event_name} event contains invalid head_sha"));
+    }
+    if let Some(ref base) = base_sha
+        && !is_valid_sha(base)
+    {
+        return Err(format!("{event_name} event contains invalid base_sha"));
+    }
+    Ok(CheckTarget {
+        installation_id: inst.id,
+        owner: repository.owner.login,
+        repo: repository.name,
+        clone_url: repository.clone_url,
+        pr_number,
+        base_sha,
+        head_sha,
+    })
 }
 
 /// Parse a GitHub webhook event into a `CheckTarget` if it requires running `git-bolt` verification.
@@ -171,91 +193,43 @@ pub fn parse_event(event_name: &str, body: &[u8]) -> Result<Option<CheckTarget>,
     match event_name {
         "ping" => Ok(None),
         "pull_request" => {
-            let ev: PullRequestEvent =
-                serde_json::from_slice(body).map_err(|e| format!("invalid pull_request payload: {e}"))?;
+            let ev: PullRequestEvent = serde_json::from_slice(body)
+                .map_err(|e| format!("invalid pull_request payload: {e}"))?;
             if !matches!(ev.action.as_str(), "opened" | "synchronize" | "reopened") {
                 return Ok(None);
             }
-            let inst = ev
-                .installation
-                .ok_or_else(|| "pull_request event missing installation.id".to_string())?;
-            if !is_valid_github_clone_url(&ev.repository.clone_url) {
-                return Err(format!("rejected non-GitHub clone_url: {}", ev.repository.clone_url));
-            }
-            if !is_valid_sha(&ev.pull_request.base.sha) || !is_valid_sha(&ev.pull_request.head.sha) {
-                return Err("pull_request event contains invalid commit SHA".to_string());
-            }
-            Ok(Some(CheckTarget {
-                installation_id: inst.id,
-                owner: ev.repository.owner.login,
-                repo: ev.repository.name,
-                clone_url: ev.repository.clone_url,
-                pr_number: Some(ev.pull_request.number),
-                base_sha: Some(ev.pull_request.base.sha),
-                head_sha: ev.pull_request.head.sha,
-            }))
+            Ok(Some(build_target(
+                "pull_request",
+                ev.installation,
+                ev.repository,
+                Some(ev.pull_request.number),
+                Some(ev.pull_request.base.sha),
+                ev.pull_request.head.sha,
+            )?))
         }
-        "check_suite" => {
-            let ev: CheckSuiteEvent =
-                serde_json::from_slice(body).map_err(|e| format!("invalid check_suite payload: {e}"))?;
+        "check_suite" | "check_run" => {
+            let ev: RerequestEvent = serde_json::from_slice(body)
+                .map_err(|e| format!("invalid {event_name} payload: {e}"))?;
+            let obj = if event_name == "check_suite" {
+                ev.check_suite
+            } else {
+                ev.check_run
+            }
+            .ok_or_else(|| {
+                format!("invalid {event_name} payload: missing `{event_name}` object")
+            })?;
             if ev.action != "rerequested" {
                 return Ok(None);
             }
-            let inst = ev
-                .installation
-                .ok_or_else(|| "check_suite event missing installation.id".to_string())?;
-            if !is_valid_github_clone_url(&ev.repository.clone_url) {
-                return Err(format!("rejected non-GitHub clone_url: {}", ev.repository.clone_url));
-            }
-            if !is_valid_sha(&ev.check_suite.head_sha) {
-                return Err("check_suite event contains invalid head_sha".to_string());
-            }
-            let pr = ev.check_suite.pull_requests.first();
-            if let Some(p) = pr
-                && !is_valid_sha(&p.base.sha)
-            {
-                return Err("check_suite event contains invalid base_sha".to_string());
-            }
-            Ok(Some(CheckTarget {
-                installation_id: inst.id,
-                owner: ev.repository.owner.login,
-                repo: ev.repository.name,
-                clone_url: ev.repository.clone_url,
-                pr_number: pr.map(|p| p.number),
-                base_sha: pr.map(|p| p.base.sha.clone()),
-                head_sha: ev.check_suite.head_sha,
-            }))
-        }
-        "check_run" => {
-            let ev: CheckRunEvent =
-                serde_json::from_slice(body).map_err(|e| format!("invalid check_run payload: {e}"))?;
-            if ev.action != "rerequested" {
-                return Ok(None);
-            }
-            let inst = ev
-                .installation
-                .ok_or_else(|| "check_run event missing installation.id".to_string())?;
-            if !is_valid_github_clone_url(&ev.repository.clone_url) {
-                return Err(format!("rejected non-GitHub clone_url: {}", ev.repository.clone_url));
-            }
-            if !is_valid_sha(&ev.check_run.head_sha) {
-                return Err("check_run event contains invalid head_sha".to_string());
-            }
-            let pr = ev.check_run.pull_requests.first();
-            if let Some(p) = pr
-                && !is_valid_sha(&p.base.sha)
-            {
-                return Err("check_run event contains invalid base_sha".to_string());
-            }
-            Ok(Some(CheckTarget {
-                installation_id: inst.id,
-                owner: ev.repository.owner.login,
-                repo: ev.repository.name,
-                clone_url: ev.repository.clone_url,
-                pr_number: pr.map(|p| p.number),
-                base_sha: pr.map(|p| p.base.sha.clone()),
-                head_sha: ev.check_run.head_sha,
-            }))
+            let pr = obj.pull_requests.into_iter().next();
+            Ok(Some(build_target(
+                event_name,
+                ev.installation,
+                ev.repository,
+                pr.as_ref().map(|p| p.number),
+                pr.map(|p| p.base.sha),
+                obj.head_sha,
+            )?))
         }
         _ => Ok(None),
     }

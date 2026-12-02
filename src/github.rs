@@ -1,8 +1,9 @@
 //! GitHub App JWT authentication and Check Runs API client.
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CHECK_RUN_NAME: &str = "git-bolt";
@@ -13,13 +14,7 @@ pub struct GitHubAppConfig {
     pub app_id: u64,
     pub private_key_pem: Vec<u8>,
     pub api_base: String,
-}
-
-/// Final check-run output fields sent when completing a GitHub Check Run.
-pub struct CheckRunOutput<'a> {
-    pub conclusion: &'a str,
-    pub title: &'a str,
-    pub summary: &'a str,
+    agent: ureq::Agent,
 }
 
 #[derive(Serialize)]
@@ -50,14 +45,48 @@ struct CommitPrResp {
     base: CommitPrBase,
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(HTTP_TIMEOUT)
-        .build()
-}
-
 impl GitHubAppConfig {
+    pub fn new(app_id: u64, private_key_pem: Vec<u8>, api_base: String) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(HTTP_TIMEOUT)
+            .build();
+        Self {
+            app_id,
+            private_key_pem,
+            api_base,
+            agent,
+        }
+    }
+
+    fn request(&self, method: &str, path: &str, bearer: &str) -> ureq::Request {
+        let url = format!("{}{path}", self.api_base.trim_end_matches('/'));
+        self.agent
+            .request(method, &url)
+            .set("Authorization", &format!("Bearer {bearer}"))
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "git-bolt-app/0.1")
+            .set("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    fn call_json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<Value>,
+        label: &str,
+    ) -> Result<T, String> {
+        let req = self.request(method, path, bearer);
+        let resp = match body {
+            Some(v) => req.send_json(v),
+            None => req.call(),
+        }
+        .map_err(|e| format!("{label} failed: {e}"))?;
+        resp.into_json()
+            .map_err(|e| format!("invalid {label} response: {e}"))
+    }
+
     /// Mint a short-lived RS256 App JWT valid for 9 minutes.
     pub fn mint_jwt(&self) -> Result<String, String> {
         let now = SystemTime::now()
@@ -78,20 +107,13 @@ impl GitHubAppConfig {
     /// Exchange the App JWT for a repository-scoped installation access token.
     pub fn installation_token(&self, installation_id: u64) -> Result<String, String> {
         let jwt = self.mint_jwt()?;
-        let url = format!(
-            "{}/app/installations/{installation_id}/access_tokens",
-            self.api_base.trim_end_matches('/')
-        );
-        let resp: InstallTokenResp = http_agent()
-            .post(&url)
-            .set("Authorization", &format!("Bearer {jwt}"))
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", "git-bolt-app/0.1")
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .call()
-            .map_err(|e| format!("installation token request failed: {e}"))?
-            .into_json()
-            .map_err(|e| format!("invalid installation token response: {e}"))?;
+        let resp: InstallTokenResp = self.call_json(
+            "POST",
+            &format!("/app/installations/{installation_id}/access_tokens"),
+            &jwt,
+            None,
+            "installation token request",
+        )?;
         Ok(resp.token)
     }
 
@@ -104,20 +126,13 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<Option<(u64, String)>, String> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/commits/{head_sha}/pulls",
-            self.api_base.trim_end_matches('/')
-        );
-        let prs: Vec<CommitPrResp> = http_agent()
-            .get(&url)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", "git-bolt-app/0.1")
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .call()
-            .map_err(|e| format!("resolve_pr_for_commit failed: {e}"))?
-            .into_json()
-            .map_err(|e| format!("invalid pulls response: {e}"))?;
+        let prs: Vec<CommitPrResp> = self.call_json(
+            "GET",
+            &format!("/repos/{owner}/{repo}/commits/{head_sha}/pulls"),
+            token,
+            None,
+            "resolve_pr_for_commit",
+        )?;
         Ok(prs.into_iter().next().map(|p| (p.number, p.base.sha)))
     }
 
@@ -129,10 +144,6 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<u64, String> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/check-runs",
-            self.api_base.trim_end_matches('/')
-        );
         let payload = json!({
             "name": CHECK_RUN_NAME,
             "head_sha": head_sha,
@@ -142,48 +153,40 @@ impl GitHubAppConfig {
                 "summary": "Fetching pull request commits and verifying BLAKE3 commitment chains."
             }
         });
-        let resp: CheckRunResp = http_agent()
-            .post(&url)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", "git-bolt-app/0.1")
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .send_json(payload)
-            .map_err(|e| format!("create_check_run failed: {e}"))?
-            .into_json()
-            .map_err(|e| format!("invalid check_run response: {e}"))?;
+        let resp: CheckRunResp = self.call_json(
+            "POST",
+            &format!("/repos/{owner}/{repo}/check-runs"),
+            token,
+            Some(payload),
+            "create_check_run",
+        )?;
         Ok(resp.id)
     }
 
-    /// Complete a Check Run with `output` (`conclusion`, `title`, and Markdown `summary`).
+    /// Complete a Check Run with `conclusion`, `title`, and Markdown `summary`.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete_check_run(
         &self,
         token: &str,
         owner: &str,
         repo: &str,
         check_run_id: u64,
-        output: &CheckRunOutput<'_>,
+        conclusion: &str,
+        title: &str,
+        summary: &str,
     ) -> Result<(), String> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/check-runs/{check_run_id}",
-            self.api_base.trim_end_matches('/')
-        );
         let payload = json!({
             "status": "completed",
-            "conclusion": output.conclusion,
-            "output": {
-                "title": output.title,
-                "summary": output.summary
-            }
+            "conclusion": conclusion,
+            "output": { "title": title, "summary": summary }
         });
-        http_agent()
-            .patch(&url)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", "git-bolt-app/0.1")
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .send_json(payload)
-            .map_err(|e| format!("complete_check_run failed: {e}"))?;
+        self.request(
+            "PATCH",
+            &format!("/repos/{owner}/{repo}/check-runs/{check_run_id}"),
+            token,
+        )
+        .send_json(payload)
+        .map_err(|e| format!("complete_check_run failed: {e}"))?;
         Ok(())
     }
 }

@@ -11,15 +11,15 @@
 
 #![forbid(unsafe_code)]
 
-use git_bolt_app::github::{CheckRunOutput, GitHubAppConfig};
+use git_bolt_app::github::GitHubAppConfig;
 use git_bolt_app::verify::{fetch_pr_into_bare_repo, verify_pr_commits};
 use git_bolt_app::webhook::{CheckTarget, parse_event, verify_signature};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::process::ExitCode;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
@@ -29,40 +29,6 @@ const WORKER_COUNT: usize = 4;
 const MAX_QUEUE_LEN: usize = 64;
 const DELIVERY_TTL: Duration = Duration::from_secs(600);
 const MAX_DELIVERY_CACHE: usize = 10_000;
-
-struct WorkQueue {
-    inner: Mutex<VecDeque<CheckTarget>>,
-    available: Condvar,
-}
-
-impl WorkQueue {
-    fn new() -> Self {
-        Self {
-            inner: Mutex::new(VecDeque::new()),
-            available: Condvar::new(),
-        }
-    }
-
-    fn try_push(&self, target: CheckTarget) -> bool {
-        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() >= MAX_QUEUE_LEN {
-            return false;
-        }
-        q.push_back(target);
-        self.available.notify_one();
-        true
-    }
-
-    fn pop(&self) -> CheckTarget {
-        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(item) = q.pop_front() {
-                return item;
-            }
-            q = self.available.wait(q).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
 
 struct DeliveryCache {
     seen: Mutex<HashMap<String, Instant>>,
@@ -112,7 +78,8 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("GITHUB_APP_ID must be a u64: {e}"))?;
 
     let private_key_pem = if let Ok(path) = env::var("GITHUB_PRIVATE_KEY_PATH") {
-        fs::read(&path).map_err(|e| format!("failed to read GITHUB_PRIVATE_KEY_PATH ({path}): {e}"))?
+        fs::read(&path)
+            .map_err(|e| format!("failed to read GITHUB_PRIVATE_KEY_PATH ({path}): {e}"))?
     } else if let Ok(pem) = env::var("GITHUB_PRIVATE_KEY_PEM") {
         pem.into_bytes()
     } else {
@@ -124,22 +91,22 @@ fn run() -> Result<(), String> {
         .into_bytes();
 
     let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
-    let api_base = env::var("GITHUB_API_BASE").unwrap_or_else(|_| "https://api.github.com".to_string());
+    let api_base =
+        env::var("GITHUB_API_BASE").unwrap_or_else(|_| "https://api.github.com".to_string());
 
-    let cfg = Arc::new(GitHubAppConfig {
-        app_id,
-        private_key_pem,
-        api_base,
-    });
-    let queue = Arc::new(WorkQueue::new());
+    let cfg = Arc::new(GitHubAppConfig::new(app_id, private_key_pem, api_base));
+    let (tx, rx) = mpsc::sync_channel::<CheckTarget>(MAX_QUEUE_LEN);
+    let rx = Arc::new(Mutex::new(rx));
     let deliveries = DeliveryCache::new();
 
     for _ in 0..WORKER_COUNT {
         let cfg_w = Arc::clone(&cfg);
-        let q_w = Arc::clone(&queue);
+        let rx_w = Arc::clone(&rx);
         thread::spawn(move || {
             loop {
-                let target = q_w.pop();
+                let Ok(target) = rx_w.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
+                    break;
+                };
                 if let Err(e) = process_target(&cfg_w, &target) {
                     eprintln!(
                         "git-bolt-app: error processing {}/{}@{}: {e}",
@@ -163,14 +130,17 @@ fn run() -> Result<(), String> {
         }
 
         if method != Method::Post || url != "/webhook" {
-            let _ = req.respond(Response::from_string("not found\n").with_status_code(StatusCode(404)));
+            let _ =
+                req.respond(Response::from_string("not found\n").with_status_code(StatusCode(404)));
             continue;
         }
 
         if let Some(len) = req.body_length()
             && len > MAX_BODY_BYTES
         {
-            let _ = req.respond(Response::from_string("payload too large\n").with_status_code(StatusCode(413)));
+            let _ = req.respond(
+                Response::from_string("payload too large\n").with_status_code(StatusCode(413)),
+            );
             continue;
         }
 
@@ -185,39 +155,53 @@ fn run() -> Result<(), String> {
             .read_to_end(&mut body)
             .is_err()
         {
-            let _ = req.respond(Response::from_string("bad body\n").with_status_code(StatusCode(400)));
+            let _ =
+                req.respond(Response::from_string("bad body\n").with_status_code(StatusCode(400)));
             continue;
         }
         if body.len() > MAX_BODY_BYTES {
-            let _ = req.respond(Response::from_string("payload too large\n").with_status_code(StatusCode(413)));
+            let _ = req.respond(
+                Response::from_string("payload too large\n").with_status_code(StatusCode(413)),
+            );
             continue;
         }
 
         if !verify_signature(&webhook_secret, &body, &sig) {
-            let _ = req.respond(Response::from_string("invalid signature\n").with_status_code(StatusCode(401)));
+            let _ = req.respond(
+                Response::from_string("invalid signature\n").with_status_code(StatusCode(401)),
+            );
             continue;
         }
 
         if let Some(ref did) = delivery_id
             && !deliveries.record_if_new(did)
         {
-            let _ = req.respond(Response::from_string("duplicate delivery\n").with_status_code(StatusCode(200)));
+            let _ = req.respond(
+                Response::from_string("duplicate delivery\n").with_status_code(StatusCode(200)),
+            );
             continue;
         }
 
         match parse_event(&event_name, &body) {
             Ok(Some(target)) => {
-                if queue.try_push(target) {
-                    let _ = req.respond(Response::from_string("accepted\n").with_status_code(StatusCode(202)));
+                if tx.try_send(target).is_ok() {
+                    let _ = req.respond(
+                        Response::from_string("accepted\n").with_status_code(StatusCode(202)),
+                    );
                 } else {
-                    let _ = req.respond(Response::from_string("queue full\n").with_status_code(StatusCode(503)));
+                    let _ = req.respond(
+                        Response::from_string("queue full\n").with_status_code(StatusCode(503)),
+                    );
                 }
             }
             Ok(None) => {
-                let _ = req.respond(Response::from_string("ignored\n").with_status_code(StatusCode(200)));
+                let _ = req
+                    .respond(Response::from_string("ignored\n").with_status_code(StatusCode(200)));
             }
             Err(e) => {
-                let _ = req.respond(Response::from_string(format!("{e}\n")).with_status_code(StatusCode(400)));
+                let _ = req.respond(
+                    Response::from_string(format!("{e}\n")).with_status_code(StatusCode(400)),
+                );
             }
         }
     }
@@ -240,7 +224,12 @@ fn process_target(cfg: &GitHubAppConfig, target: &CheckTarget) -> Result<(), Str
         // Resolve base_sha for check_suite/check_run rerequests (including fork PRs); fail closed if unresolved.
         let (pr_number, base_sha) = match (target.pr_number, target.base_sha.clone()) {
             (pr, Some(base)) => (pr, base),
-            (_, None) => match cfg.resolve_pr_for_commit(&token, &target.owner, &target.repo, &target.head_sha)? {
+            (_, None) => match cfg.resolve_pr_for_commit(
+                &token,
+                &target.owner,
+                &target.repo,
+                &target.head_sha,
+            )? {
                 Some((num, base)) => (Some(num), base),
                 None => {
                     return Err(
@@ -266,40 +255,34 @@ fn process_target(cfg: &GitHubAppConfig, target: &CheckTarget) -> Result<(), Str
         )?;
         let res = verify_pr_commits(work_dir.path(), &base_sha, &target.head_sha)?;
         let (title, summary) = res.to_check_output();
-        let conclusion = if res.all_verified() { "success" } else { "failure" };
+        let conclusion = if res.all_verified() {
+            "success"
+        } else {
+            "failure"
+        };
         Ok((conclusion.to_string(), title, summary))
     })();
 
-    match outcome {
-        Ok((conclusion, title, summary)) => {
-            cfg.complete_check_run(
-                &token,
-                &target.owner,
-                &target.repo,
-                check_id,
-                &CheckRunOutput {
-                    conclusion: &conclusion,
-                    title: &title,
-                    summary: &summary,
-                },
-            )?;
-        }
-        Err(e) => {
-            let summary = format!("Verification failed:\n\n```\n{e}\n```\n");
-            let _ = cfg.complete_check_run(
-                &token,
-                &target.owner,
-                &target.repo,
-                check_id,
-                &CheckRunOutput {
-                    conclusion: "failure",
-                    title: "git-bolt verification error",
-                    summary: &summary,
-                },
-            );
-            return Err(e);
-        }
+    let (conclusion, title, summary, err) = match outcome {
+        Ok((conclusion, title, summary)) => (conclusion, title, summary, None),
+        Err(e) => (
+            "failure".to_string(),
+            "git-bolt verification error".to_string(),
+            format!("Verification failed:\n\n```\n{e}\n```\n"),
+            Some(e),
+        ),
+    };
+    let complete_res = cfg.complete_check_run(
+        &token,
+        &target.owner,
+        &target.repo,
+        check_id,
+        &conclusion,
+        &title,
+        &summary,
+    );
+    match err {
+        Some(e) => Err(e),
+        None => complete_res,
     }
-
-    Ok(())
 }

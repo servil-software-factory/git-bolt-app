@@ -16,6 +16,12 @@ safe to compile and run in development, test, or build environments.
 Does not imply built-in safe-to-run, so downstream importers opt in explicitly via criteria-map.
 """
 
+[[audits.autocfg]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.5.0 -> 1.5.1"
+notes = "Line-by-line review of 1.5.0 -> 1.5.1 diff (tests-only refactor replacing bash script wrap_ignored with self-invoking Rust test harness; zero src/ changes)."
+
 [[audits.cfg-if]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -40,11 +46,77 @@ criteria = "agent-safe-to-deploy"
 version = "0.10.7"
 notes = "Full line-by-line review of src/{lib,digest,mac,core_api.rs,core_api/*}.rs (no_std, forbid(unsafe_code), no build.rs). Pure cryptographic digest/MAC traits and wrappers; MAC comparison delegates to subtle::ConstantTimeEq."
 
+[[audits.errno]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.3.14 -> 0.3.15"
+notes = "Line-by-line review of 0.3.14 -> 0.3.15 diff: adds cfg link_name attributes for NuttX, Fuchsia, mlibc, and QNX 8 on extern C errno_location, plus doc links and CI action bumps."
+
+[[audits.form_urlencoded]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = "Line-by-line review of 1.2.2 -> 1.2.3 diff: clamps Serializer::for_suffix start_position with .min(target.len()) instead of panicking, and bumps percent-encoding min version to 2.3.2."
+
 [[audits.getrandom]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.2.17"
 notes = "Line-by-line review of Cargo.toml and all 24 src/*.rs files (1,739 LOC, #![no_std], build = false). Thin OS CSPRNG bindings: Linux/Android SYS_getrandom with sys_fill_exact EINTR/short-read handling and /dev/urandom fallback only after POLLIN on /dev/random (O_CLOEXEC, pthread_mutex_t); macOS/OpenBSD getentropy in 256-byte chunks; Windows BCryptGenRandom in u32::MAX chunks; NetBSD Release/Acquire Weak dlsym or KERN_ARND; Solaris GRND_RANDOM; rdrand CPUID/AMD-family-17h/self_test checks. No network, no unexpected I/O, sound MaybeUninit initialization contract."
+
+[[audits.idna_adapter]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.2.1 -> 1.2.2"
+notes = "Line-by-line review of 1.2.1 -> 1.2.2 diff: delegates Adapter::is_virama to Uts46MapperBorrowed::is_virama (dropping redundant CanonicalCombiningClassMapBorrowed field) and requires icu_normalizer/icu_properties 2.2."
+
+[[audits.num-integer]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.46 -> 0.1.47"
+notes = "Line-by-line review of 0.1.46 -> 0.1.47 diff: replaces bitwise 128-bit sqrt loop with pure-Rust Zimmermann Karatsuba square root (verified overflow-free for normalized n >= 2^126; zero unsafe)."
+
+[[audits.potential_utf]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.4 -> 0.1.6"
+notes = "Line-by-line review of 0.1.4 -> 0.1.6 diff: replaces unsound mem::transmute::<Box<[u8]>, Box<Self>> with Box::from_raw(Box::into_raw(other) as *mut Self) on #[repr(transparent)] PotentialUtf8, replaces slice transmutes with pointer casts, adds docs/lints."
+
+[[audits.proc-macro2]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.106 -> 1.0.107"
+notes = "Line-by-line review of 1.0.106 -> 1.0.107 diff: MSRV 1.71, Option::is_some_and cleanup, early-return formatting in wrapper.rs, doc link updates to syn 3, CI workflow bumps."
+
+[[audits.rustversion]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.22 -> 1.0.23"
+notes = "Line-by-line review of 1.0.22 -> 1.0.23 diff: sets RUSTVERSION=1 env var when probing rustc --version in build/build.rs, plus rustdoc flag and CI bumps."
+
+[[audits.serde]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.228 -> 1.0.229"
+notes = "Line-by-line review of 1.0.228 -> 1.0.229 diff: pins serde_core =1.0.229, bumps serde_derive MSRV cfg 61 -> 71, reborrow cleanup &mut *self.0, gates feature(never_type) on docsrs, clippy::empty_enums lint rename."
+
+[[audits.serde_core]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.228 -> 1.0.229"
+notes = "Line-by-line review of 1.0.228 -> 1.0.229 diff: bumps serde_derive MSRV cfg 61 -> 71 in build.rs, reborrow cleanup &mut *self.0 in de/impls.rs, clippy::empty_enums lint rename."
+
+[[audits.stable_deref_trait]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.2.0 -> 1.2.1"
+notes = "Line-by-line review of 1.2.0 -> 1.2.1 diff: adds sound unsafe impl StableDeref (not CloneStableDeref) for Cow<'a, str/[T]/Path/CStr/OsStr> (both Borrowed refs and heap-backed Owned variants hold stable deref addresses across moves) and gates Arc impls on target_has_atomic=ptr."
+
+[[audits.synstructure]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.13.2 -> 0.14.0"
+notes = "Line-by-line review of 0.13.2 -> 0.14.0 diff: updates to syn 3 (adds empty attrs: Vec::new() on constructed PredicateType/TypePath), replaces manual loop with slice::fill(true), MSRV 1.71."
 
 [[audits.typenum]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -52,8 +124,32 @@ criteria = "agent-safe-to-deploy"
 version = "1.20.1"
 notes = "Reviewed Cargo.toml (build = false, zero default dependencies) and src/ (no_std, forbid(unsafe_code), zero OS/FS/network/FFI). Pure compile-time type-level integer types, traits, and pre-generated constant/operator definitions."
 
+[[audits.version_check]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.9.4 -> 0.9.5"
+notes = "Line-by-line review of 0.9.4 -> 0.9.5 diff: documentation comments and manifest metadata only; zero runtime code changes."
+
 [[audits.windows-targets]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.52.6"
 notes = "Line-by-line review of Cargo.toml and src/lib.rs (55 LOC, #![no_std], build = false, zero unsafe blocks, no binary artifacts). Single declarative macro_rules! link! expanding to #[link] extern fn declarations; target-specific prebuilt import libraries live in separate windows_* crates which remain exempted."
+
+[[audits.zerofrom]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.6 -> 0.1.8"
+notes = "Line-by-line review of 0.1.6 -> 0.1.8 diff: Cargo.toml workspace lints/metadata and #![warn(missing_docs)] only; zero logic changes."
+
+[[audits.zerofrom-derive]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.1.6 -> 0.1.8"
+notes = "Line-by-line review of 0.1.6 -> 0.1.8 diff: updates to syn 3 / synstructure 0.14 (ty.default = None, trait_bound.maybe.is_some()), doc/lint/example visibility updates; zero unsafe."
+
+[[audits.zeroize_derive]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.4.2 -> 1.5.0"
+notes = "Line-by-line review of 1.4.2 -> 1.5.0 diff (#![forbid(unsafe_code)]): Edition 2024, MSRV 1.85, adds #[allow(unused_variables, unused_assignments)] on generated arms for Rust 1.92 warnings, assert!/format-arg cleanups."

@@ -54,10 +54,6 @@ criteria = "agent-safe-to-deploy"
 criteria = "agent-safe-to-deploy"
 dev-criteria = "agent-safe-to-run"
 
-[[exemptions.autocfg]]
-version = "1.5.1"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.aws-lc-rs]]
 version = "1.19.0"
 criteria = "agent-safe-to-deploy"
@@ -98,10 +94,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.2.7"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.errno]]
-version = "0.3.15"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.fastrand]]
 version = "2.5.0"
 criteria = "agent-safe-to-deploy"
@@ -112,10 +104,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.flate2]]
 version = "1.1.11"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.form_urlencoded]]
-version = "1.2.3"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.fs_extra]]
@@ -166,10 +154,6 @@ criteria = "agent-safe-to-deploy"
 version = "2.4.0"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.idna_adapter]]
-version = "1.2.2"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.itoa]]
 version = "1.0.19"
 criteria = "agent-safe-to-deploy"
@@ -214,10 +198,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.4.8"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.num-integer]]
-version = "0.1.47"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.once_cell]]
 version = "1.12.0"
 criteria = "agent-safe-to-deploy"
@@ -230,16 +210,8 @@ criteria = "agent-safe-to-deploy"
 version = "0.2.18"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.potential_utf]]
-version = "0.1.6"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.powerfmt]]
 version = "0.2.1"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.proc-macro2]]
-version = "1.0.107"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.r-efi]]
@@ -266,18 +238,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.103.17"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.rustversion]]
-version = "1.0.23"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.serde]]
-version = "1.0.229"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.serde_core]]
-version = "1.0.229"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.serde_derive]]
 version = "1.0.229"
 criteria = "agent-safe-to-deploy"
@@ -302,20 +262,12 @@ criteria = "agent-safe-to-deploy"
 version = "1.16.6"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.stable_deref_trait]]
-version = "1.2.1"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.syn]]
 version = "3.0.10"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.synstructure]]
-version = "0.14.0"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.tempfile]]
@@ -352,10 +304,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.url]]
 version = "2.5.9"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.version_check]]
-version = "0.9.5"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.wasi]]
@@ -438,20 +386,8 @@ criteria = "agent-safe-to-deploy"
 version = "0.8.4"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.zerofrom]]
-version = "0.1.8"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.zerofrom-derive]]
-version = "0.1.8"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.zeroize]]
 version = "1.9.2"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.zeroize_derive]]
-version = "1.5.0"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.zerotrie]]

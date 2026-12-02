@@ -62,10 +62,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.47.0"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.blake3-servil-core]]
-version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.cc]]
 version = "1.12.0"
 criteria = "agent-safe-to-deploy"
@@ -91,10 +87,6 @@ version = "0.2.2"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.icu_collections]]
-version = "2.4.0"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.icu_normalizer]]
 version = "2.4.0"
 criteria = "agent-safe-to-deploy"
 
@@ -194,10 +186,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.2.130"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.webpki-roots]]
-version = "1.0.12"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.windows-sys]]
 version = "0.52.0"
 criteria = "agent-safe-to-deploy"
@@ -252,8 +240,4 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.zlib-rs]]
 version = "0.6.9"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.zmij]]
-version = "1.0.23"
 criteria = "agent-safe-to-deploy"

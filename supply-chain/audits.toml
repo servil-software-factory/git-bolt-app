@@ -28,6 +28,12 @@ criteria = "agent-safe-to-deploy"
 delta = "2.11.1 -> 2.13.2"
 notes = "Line-by-line delta audit: zero unsafe; adds #[bitflags(flag_name = ...)], Flags::all_named(), iter_equal_names(), and const hoisting to reduce generated LLVM IR."
 
+[[audits.blake3-servil-core]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
+notes = "Line-by-line / byte-for-byte verification of all 70 source, assembly, and test files plus Cargo.toml.orig and CHANGELOG.md against servil-software-factory/BLAKE3@45a23f074c045ba970b00cd1a96d568fee8f7138 (also audited in servil-software-factory/git-bolt)."
+
 [[audits.blake3-servil-version]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -123,6 +129,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "2.1.1 -> 2.4.0"
 notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch5-icu-locale-core-2026-12-02.md): no new unsafe (only edition 2024 inner unsafe block and size_of cleanup; ext ASCII alphanumeric invariant preserves UTF-8), CurrencyType ULE validated, const DataLocale/Subdivision parsing alloc-free and panic-free."
+
+[[audits.icu_normalizer]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.1.1 -> 2.4.0"
+notes = "Line-by-line delta audit of src/ (harfbuzz.rs, lib.rs, properties.rs, uts46.rs) and Cargo.toml plus Fable 5.2 adversarial review. Adds U+FFFD NON_ROUND_TRIP_MARKER safety check on dynamic providers and ErrorReportingUtf8Chars/ErrorReportingUtf16Chars in IsNormalizedSink; Char16TrieCursor and CanonicalCombiningClass(pub u8) semantics verified in icu_collections 2.4.0 and icu_properties 2.4.0."
 
 [[audits.icu_provider]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -334,6 +346,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.26.11"
 notes = "Full audit: #![forbid(unsafe_code, unstable_features)], build = false, 1-line semver-trick re-export (pub use parent::TLS_SERVER_ROOTS) forwarding to webpki-roots 1.x."
 
+[[audits.webpki-roots]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.0.12"
+notes = "Full verification of #![no_std] #![forbid(unsafe_code, unstable_features)] static TrustAnchor table (zero executable code): parsed all 112 entries with zero stray tokens; verified 112/112 PEM SHA-256 fingerprints, DER Subject, DER SubjectPublicKeyInfo, and NameConstraints (single Mozilla .tr restriction on TUBITAK) byte-for-byte; 111/112 match Debian ca-certificates.crt and remaining emSign Root CA - G1 matches Mozilla-audited webpki-roots 0.26.8."
+
 [[audits.windows-targets]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -381,3 +399,9 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.11.2 -> 0.11.7"
 notes = "Line-by-line delta audit (plus adversarial review): fixes 3 soundness bugs (sparse-enum validate_bytes & new_from_u8, ULE per-chunk bytes_one validation, and VarULE from_bytes_unchecked raw slice_from_raw_parts provenance icu4x#6723); FatPtr repr(C) with const size/align asserts."
+
+[[audits.zmij]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.21 -> 1.0.23"
+notes = "Line-by-line delta audit of all non-test source files and Cargo.toml plus Fable 5.2 adversarial review; locally compiled and roundtrip-tested (default and -C target-feature=+sse4.1) verifying BUFFER_SIZE = 24 and SSE4.1/NEON digit formatting. Pre-existing aarch64_be NEON endianness caveat from 1.0.21 noted."

@@ -241,8 +241,9 @@ dependencies = [
 
 [[package]]
 name = "git-bolt"
-version = "0.5.0"
-source = "git+https://github.com/servil-software-factory/git-bolt?rev=55da89fe6017a579be458731a0d30c1fa3825705#55da89fe6017a579be458731a0d30c1fa3825705"
+version = "1.1.0+532ec3944b8898349c7679cbe1d1f46b32d3e4a0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af737022a95d509b7ffd625c5a7fabb8a2ff1db275b3ca498c254302574c9bcf"
 dependencies = [
  "blake3-servil-core",
 ]

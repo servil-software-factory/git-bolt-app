@@ -6,7 +6,7 @@ description = "GitHub App that enforces git-bolt BLAKE3 commitments on every com
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-git-bolt = { git = "https://github.com/servil-software-factory/git-bolt", rev = "55da89fe6017a579be458731a0d30c1fa3825705" }
+git-bolt = "1.1.0"
 hmac = "0.12"
 jsonwebtoken = { version = "10.3", features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

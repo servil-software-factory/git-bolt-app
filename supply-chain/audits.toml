@@ -124,6 +124,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.2.17"
 notes = "Line-by-line review of Cargo.toml and all 24 src/*.rs files (1,739 LOC, #![no_std], build = false). Thin OS CSPRNG bindings: Linux/Android SYS_getrandom with sys_fill_exact EINTR/short-read handling and /dev/urandom fallback only after POLLIN on /dev/random (O_CLOEXEC, pthread_mutex_t); macOS/OpenBSD getentropy in 256-byte chunks; Windows BCryptGenRandom in u32::MAX chunks; NetBSD Release/Acquire Weak dlsym or KERN_ARND; Solaris GRND_RANDOM; rdrand CPUID/AMD-family-17h/self_test checks. No network, no unexpected I/O, sound MaybeUninit initialization contract."
 
+[[audits.git-bolt]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.1.0+532ec3944b8898349c7679cbe1d1f46b32d3e4a0"
+notes = "Byte-for-byte reproducible .crate (SHA-256 af737022a95d509b7ffd625c5a7fabb8a2ff1db275b3ca498c254302574c9bcf) built from servil-software-factory/git-bolt@b816fe0f2187e9682f1de9ce91980fcb380531f4 (tag v1.1.0+blake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596): zero unsafe, 63/63 nextest, 15/15 planted-fault controls, 2-family RC delta audit."
+
 [[audits.icu_locale_core]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"

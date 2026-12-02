@@ -22,7 +22,7 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/servil-software-factory/git-bolt"]
+allow-git = []
 
 [licenses]
 version = 2

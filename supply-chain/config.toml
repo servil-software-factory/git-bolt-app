@@ -46,10 +46,6 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 safe-to-deploy = "agent-safe-to-deploy"
 safe-to-run = "agent-safe-to-run"
 
-[policy.git-bolt]
-audit-as-crates-io = false
-criteria = "agent-safe-to-deploy"
-
 [policy.git-bolt-app]
 criteria = "agent-safe-to-deploy"
 dev-criteria = "agent-safe-to-run"

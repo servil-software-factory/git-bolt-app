@@ -40,6 +40,12 @@ criteria = "agent-safe-to-deploy"
 delta = "0.1.6 -> 0.1.7"
 notes = "Manifest-only change pinning generic-array =0.14.7; zero source changes."
 
+[[audits.deranged]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.5.8 -> 0.5.9"
+notes = "Line-by-line delta audit (plus adversarial review): fixes OptionRanged cross-range PartialEq/serde Option deserialization and quickcheck range-width overflow; adds sound overflowing_add/sub using new_unchecked only for full-type ranges; tightens unsafe docs."
+
 [[audits.digest]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -51,6 +57,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.3.14 -> 0.3.15"
 notes = "Line-by-line review of 0.3.14 -> 0.3.15 diff: adds cfg link_name attributes for NuttX, Fuchsia, mlibc, and QNX 8 on extern C errno_location, plus doc links and CI action bumps."
+
+[[audits.fastrand]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.3.0 -> 2.5.0"
+notes = "Line-by-line delta audit: zero unsafe; adds f32/f64_inclusive, const fn Rng::with_seed, updates wasm getrandom to 0.4."
 
 [[audits.form_urlencoded]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -70,17 +82,47 @@ criteria = "agent-safe-to-deploy"
 delta = "1.2.1 -> 1.2.2"
 notes = "Line-by-line review of 1.2.1 -> 1.2.2 diff: delegates Adapter::is_virama to Uts46MapperBorrowed::is_virama (dropping redundant CanonicalCombiningClassMapBorrowed field) and requires icu_normalizer/icu_properties 2.2."
 
+[[audits.itoa]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.15 -> 1.0.19"
+notes = "Line-by-line delta audit (plus adversarial review and mathematical proof): replaces udiv128 with Granlund-Montgomery div_rem_1e16 (proven exact for all 2^128 u128 inputs) and divmod100 (verified exact for 0..10000); all unchecked buffer/LUT writes bounded for all signed/unsigned types including i64::MIN."
+
+[[audits.litemap]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.8.1 -> 0.8.3"
+notes = "Line-by-line delta audit: zero unsafe; adds named KeysIterWrap/ValuesIterWrap iterator wrappers and lint/doc cleanup."
+
+[[audits.log]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.4.29 -> 0.4.35"
+notes = "Line-by-line delta audit: zero unsafe; adds alloc feature for Box<dyn Log>/set_boxed_logger, MaybeStaticStr static keys, std::net ToValue impls, and CI/MSRV updates."
+
 [[audits.num-integer]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.1.46 -> 0.1.47"
 notes = "Line-by-line review of 0.1.46 -> 0.1.47 diff: replaces bitwise 128-bit sqrt loop with pure-Rust Zimmermann Karatsuba square root (verified overflow-free for normalized n >= 2^126; zero unsafe)."
 
+[[audits.pin-project-lite]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.2.16 -> 0.2.18"
+notes = "Line-by-line delta audit: zero unsafe added; adds ?Sized bound to MustNotImplDrop blanket impl so always-unsized types cannot implement Drop alongside pin_project!."
+
 [[audits.potential_utf]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.1.4 -> 0.1.6"
 notes = "Line-by-line review of 0.1.4 -> 0.1.6 diff: replaces unsound mem::transmute::<Box<[u8]>, Box<Self>> with Box::from_raw(Box::into_raw(other) as *mut Self) on #[repr(transparent)] PotentialUtf8, replaces slice transmutes with pointer casts, adds docs/lints."
+
+[[audits.powerfmt]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.2.0 -> 0.2.1"
+notes = "Line-by-line delta audit (plus adversarial review): replaces unsafe MaybeUninit::uninit_array polyfill with [MaybeUninit::uninit(); SIZE], verified WriteBuffer::write_str guards self.len <= SIZE before unchecked slice access, fixes padded_width_of! alternate option."
 
 [[audits.proc-macro2]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -105,6 +147,18 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "Line-by-line review of 1.0.228 -> 1.0.229 diff: bumps serde_derive MSRV cfg 61 -> 71 in build.rs, reborrow cleanup &mut *self.0 in de/impls.rs, clippy::empty_enums lint rename."
+
+[[audits.serde_derive]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.228 -> 1.0.229"
+notes = "Line-by-line delta audit: zero unsafe; migrates syn 2 -> 3 AST types, replaces iterator chains with explicit loops and let-else, explicit Result match arms."
+
+[[audits.slab]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.4.8 -> 0.4.12"
+notes = "Line-by-line delta audit (plus adversarial review): drops build.rs and autocfg; adds sound get_disjoint_mut (pairwise uniqueness + len bounds before disjoint raw-ptr borrows), manual Clone::clone_from, try_remove copy-elision refactor."
 
 [[audits.stable_deref_trait]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -147,6 +201,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.1.6 -> 0.1.8"
 notes = "Line-by-line review of 0.1.6 -> 0.1.8 diff: updates to syn 3 / synstructure 0.14 (ty.default = None, trait_bound.maybe.is_some()), doc/lint/example visibility updates; zero unsafe."
+
+[[audits.zeroize]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = "Line-by-line delta audit (plus adversarial review): adds bulk.rs fill_slice/zeroize_byte_ptr with asm! readonly memory barrier on supported arches and volatile chunked fallback elsewhere; ZST guard in zeroize_flat_type; note optimization_barrier on non-asm arches is black_box-only (crate zeroing uses volatile fallback there)."
 
 [[audits.zeroize_derive]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"

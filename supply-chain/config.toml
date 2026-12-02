@@ -86,16 +86,8 @@ criteria = "agent-safe-to-deploy"
 version = "1.5.6"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.deranged]]
-version = "0.5.9"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.displaydoc]]
 version = "0.2.7"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.fastrand]]
-version = "2.5.0"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.find-msvc-tools]]
@@ -154,10 +146,6 @@ criteria = "agent-safe-to-deploy"
 version = "2.4.0"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.itoa]]
-version = "1.0.19"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.jobserver]]
 version = "0.1.35"
 criteria = "agent-safe-to-deploy"
@@ -178,14 +166,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.12.1"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.litemap]]
-version = "0.8.3"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.log]]
-version = "0.4.35"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.memchr]]
 version = "2.8.3"
 criteria = "agent-safe-to-deploy"
@@ -204,14 +184,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.pem]]
 version = "3.0.6"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.pin-project-lite]]
-version = "0.2.18"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.powerfmt]]
-version = "0.2.1"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.r-efi]]
@@ -238,10 +210,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.103.17"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.serde_derive]]
-version = "1.0.229"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.serde_json]]
 version = "1.0.154"
 criteria = "agent-safe-to-deploy"
@@ -252,10 +220,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.simple_asn1]]
 version = "0.6.4"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.slab]]
-version = "0.4.12"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.smallvec]]
@@ -384,10 +348,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.yoke-derive]]
 version = "0.8.4"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.zeroize]]
-version = "1.9.2"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.zerotrie]]

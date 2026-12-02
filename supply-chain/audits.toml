@@ -94,17 +94,35 @@ criteria = "agent-safe-to-deploy"
 version = "0.1.16"
 notes = "Full line-by-line audit (plus adversarial review; build-time helper only): 0.1.16 fixes 0.1.11 null empty BSTR UB and COM infinite loop (cc-rs#2119); caveats: legacy HKLM registry::Iter continues after RegEnumKeyExW error (fixed upstream in cc-rs#2142) and vs_instances COM/BSTR code runs only during Windows builds."
 
+[[audits.flate2]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.1.5 -> 1.1.11"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch5-flate2-2026-12-02.md): no new unsafe (new src/ffi/zlib_rs.rs is 100% safe Rust; C backend unsafe unchanged; miniz_oxide reset uses FullReset clearing 32 KiB window), zio cursor dump eliminates drain/panic, truncated streams now fail closed with UnexpectedEof, gzip header/footer loops error on WriteZero, extra field capped at u16::MAX."
+
 [[audits.form_urlencoded]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Line-by-line review of 1.2.2 -> 1.2.3 diff: clamps Serializer::for_suffix start_position with .min(target.len()) instead of panicking, and bumps percent-encoding min version to 2.3.2."
 
+[[audits.futures-task]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.3.31"
+notes = "Full line-by-line audit + Fable 5.2 adversarial review (audit-check-gba-batch5-futures-task-2026-12-02.md): ArcWake RawWakerVTable refcounting/provenance/panic safety verified balanced, WakerRef ManuallyDrop/covariance verified, FutureObj/LocalFutureObj lifetime erasure and Box/Pin Drop impls sound, noop_waker_ref Sync sound (notes reliance on Waker #[repr(transparent)])."
+
 [[audits.getrandom]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.2.17"
 notes = "Line-by-line review of Cargo.toml and all 24 src/*.rs files (1,739 LOC, #![no_std], build = false). Thin OS CSPRNG bindings: Linux/Android SYS_getrandom with sys_fill_exact EINTR/short-read handling and /dev/urandom fallback only after POLLIN on /dev/random (O_CLOEXEC, pthread_mutex_t); macOS/OpenBSD getentropy in 256-byte chunks; Windows BCryptGenRandom in u32::MAX chunks; NetBSD Release/Acquire Weak dlsym or KERN_ARND; Solaris GRND_RANDOM; rdrand CPUID/AMD-family-17h/self_test checks. No network, no unexpected I/O, sound MaybeUninit initialization contract."
+
+[[audits.icu_locale_core]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.1.1 -> 2.4.0"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch5-icu-locale-core-2026-12-02.md): no new unsafe (only edition 2024 inner unsafe block and size_of cleanup; ext ASCII alphanumeric invariant preserves UTF-8), CurrencyType ULE validated, const DataLocale/Subdivision parsing alloc-free and panic-free."
 
 [[audits.icu_provider]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -124,6 +142,12 @@ criteria = "agent-safe-to-deploy"
 delta = "1.0.15 -> 1.0.19"
 notes = "Line-by-line delta audit (plus adversarial review and mathematical proof): replaces udiv128 with Granlund-Montgomery div_rem_1e16 (proven exact for all 2^128 u128 inputs) and divmod100 (verified exact for 0..10000); all unchecked buffer/LUT writes bounded for all signed/unsigned types including i64::MIN."
 
+[[audits.jobserver]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.1.35"
+notes = "Full line-by-line audit + Fable 5.2 adversarial review (audit-check-gba-batch5-jobserver-2026-12-02.md): Unix pipe2(O_CLOEXEC)/FIFO/fd_check/try_clone_to_owned/poll/ioctl(FIONREAD)/pre_exec async-signal-safe fcntl and Windows CreateSemaphoreA/OpenSemaphoreA/WaitForMultipleObjects/Handle Drop verified sound with no FD/handle leaks or deadlocks."
+
 [[audits.litemap]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -136,11 +160,23 @@ criteria = "agent-safe-to-deploy"
 delta = "0.4.29 -> 0.4.35"
 notes = "Line-by-line delta audit: zero unsafe; adds alloc feature for Box<dyn Log>/set_boxed_logger, MaybeStaticStr static keys, std::net ToValue impls, and CI/MSRV updates."
 
+[[audits.num-bigint]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.4.5 -> 0.4.8"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch5-num-bigint-2026-12-02.md): new src/big_digit.rs BigDigits inline representation is 100% safe Rust, Burnikel-Ziegler division and divide-and-conquer radix conversion termination/bounds/normality verified, x86/x86_64/x32 adc/sbb/div asm operand width guards verified, BigInt::new_const(i32::MIN) sound."
+
 [[audits.num-integer]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.1.46 -> 0.1.47"
 notes = "Line-by-line review of 0.1.46 -> 0.1.47 diff: replaces bitwise 128-bit sqrt loop with pure-Rust Zimmermann Karatsuba square root (verified overflow-free for normalized n >= 2^126; zero unsafe)."
+
+[[audits.once_cell]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.21.4"
+notes = "Full audit of deployed version 1.21.4 (replacing historical 1.12.0 exemption) + Fable 5.2 adversarial review (audit-check-gba-batch5-once_cell-1.21.4-2026-12-02.md): imp_std Release/Acquire/AcqRel waiter queue and Guard unwind drain verified sound with strict-provenance tag bits, imp_pl wait loops until COMPLETE (fixing 1.12.0 parking_lot wait UB and spurious debug_assert), unsync reentrant assert prevents aliasing UB, race module CAS orderings and OnceRef invariance verified."
 
 [[audits.pin-project-lite]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -165,6 +201,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "1.0.106 -> 1.0.107"
 notes = "Line-by-line review of 1.0.106 -> 1.0.107 diff: MSRV 1.71, Option::is_some_and cleanup, early-return formatting in wrapper.rs, doc link updates to syn 3, CI workflow bumps."
+
+[[audits.rustls-pki-types]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "1.16.0"
+notes = "Full audit + Fable 5.2 adversarial review (audit-check-gba-batch5-rustls-pki-types-2026-12-02.md) + byte-for-byte Python verification of all 19 src/data/*.der RFC OID blobs: only 2 unsafe sites (strip_trailing_dot UTF-8 slice and [u16;8]->[u8;16] big-endian transmute), strict DNS/IPv4/IPv6 validation, constant-time secret base64 decode, 256 MiB PEM section cap. Notes recorded: ReadIter line buffer unbounded without newline; UnixTime::now panics pre-1970; Zeroize opt-in."
 
 [[audits.rustversion]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -219,6 +261,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.13.2 -> 0.14.0"
 notes = "Line-by-line review of 0.13.2 -> 0.14.0 diff: updates to syn 3 (adds empty attrs: Vec::new() on constructed PredicateType/TypePath), replaces manual loop with slice::fill(true), MSRV 1.71."
+
+[[audits.tempfile]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "3.27.0"
+notes = "Full audit of deployed version 3.27.0 (replacing historical 3.3.0 exemption) + Fable 5.2 adversarial review (audit-check-gba-batch5-tempfile-3.27.0-2026-12-02.md): zero unsafe on Unix (safe rustix/std, O_CREAT|O_EXCL 0o600 named files, O_TMPFILE unnamed, fstat dev/ino check on reopen, renameat2 NOREPLACE, getrandom reseeding on collision), 3 sound Windows FFI blocks (ReOpenFile, SetFileAttributesW, MoveFileExW with NUL-terminated UTF-16 buffers)."
 
 [[audits.thiserror]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -279,6 +327,12 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.2.92 -> 0.2.130"
 notes = "Line-by-line delta audit: zero unsafe, #![no_std]; extends wire-schema AST and opcode constants (tys.rs), adds JS identifier/symbol escaping helpers, and hashes src/lib.rs + src/tys.rs in build.rs."
+
+[[audits.webpki-roots]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.26.11"
+notes = "Full audit: #![forbid(unsafe_code, unstable_features)], build = false, 1-line semver-trick re-export (pub use parent::TLS_SERVER_ROOTS) forwarding to webpki-roots 1.x."
 
 [[audits.windows-targets]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"

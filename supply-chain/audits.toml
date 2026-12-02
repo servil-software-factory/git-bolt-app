@@ -70,6 +70,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.10.7"
 notes = "Full line-by-line review of src/{lib,digest,mac,core_api.rs,core_api/*}.rs (no_std, forbid(unsafe_code), no build.rs). Pure cryptographic digest/MAC traits and wrappers; MAC comparison delegates to subtle::ConstantTimeEq."
 
+[[audits.displaydoc]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.2.5 -> 0.2.7"
+notes = "Line-by-line delta audit of Cargo.toml and src/{attr,expand,lib}.rs: zero unsafe, build = false, syn 2->3 API adaptation, HashMap->BTreeMap deterministic ordering, multi-line doc-comment paragraph check, unused_assignments allow."
+
 [[audits.errno]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -196,6 +202,12 @@ criteria = "agent-safe-to-deploy"
 delta = "0.4.8 -> 0.4.12"
 notes = "Line-by-line delta audit (plus adversarial review): drops build.rs and autocfg; adds sound get_disjoint_mut (pairwise uniqueness + len bounds before disjoint raw-ptr borrows), manual Clone::clone_from, try_remove copy-elision refactor."
 
+[[audits.smallvec]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.15.2 -> 1.16.6"
+notes = "Line-by-line delta audit: 1.15.2->1.16.5 previously audited in BLAKE3#573 (zero UB, rustc#157743 workaround); 1.16.5->1.16.6 verified formatting-only across src/lib.rs, src/arbitrary.rs, src/specialization.rs plus Cargo.toml metadata and alloc::vec! test import cleanup."
+
 [[audits.stable_deref_trait]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -208,6 +220,18 @@ criteria = "agent-safe-to-deploy"
 delta = "0.13.2 -> 0.14.0"
 notes = "Line-by-line review of 0.13.2 -> 0.14.0 diff: updates to syn 3 (adds empty attrs: Vec::new() on constructed PredicateType/TypePath), replaces manual loop with slice::fill(true), MSRV 1.71."
 
+[[audits.thiserror]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.69 -> 2.0.21"
+notes = "Line-by-line delta audit of Cargo.toml, build.rs, build/probe.rs, and src/*.rs: zero unsafe, no_std core::error::Error support, versioned __privateXX module via OUT_DIR, Var Pointer wrapper, NFS ENOTEMPTY probe cleanup, std-fallback rustc<1.81 detection."
+
+[[audits.thiserror-impl]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.69 -> 2.0.21"
+notes = "Line-by-line delta audit of Cargo.toml and src/*.rs: zero unsafe, build = false, syn 3 migration, IdentUnraw/MemberUnraw hygiene, #[error(fmt = ...)] support, turbofish expr parsing, unconditional_recursion warning on self-Display."
+
 [[audits.tinystr]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
@@ -219,6 +243,24 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "1.20.1"
 notes = "Reviewed Cargo.toml (build = false, zero default dependencies) and src/ (no_std, forbid(unsafe_code), zero OS/FS/network/FFI). Pure compile-time type-level integer types, traits, and pre-generated constant/operator definitions."
+
+[[audits.unicode-ident]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "1.0.18 -> 1.0.27"
+notes = "Line-by-line delta audit: 1.0.18->1.0.24 previously audited in BLAKE3#562; 1.0.24->1.0.27 updates Unicode 18.0.0 tables with partitioned LEAF_START=0/LEAF_CONTINUE=3072 offsets and exhaustive Python bounds proof over all TRIE_START (max offset 5215 < 8064), TRIE_CONTINUE (max offset 8063 < 8064), and zero-chunk entries."
+
+[[audits.ureq]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.9.1 -> 2.12.1"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch4b-2026-12-02.md): zero unsafe, build = false, rustls 0.23 TLS 1.2/1.3 with ring provider and SNI preserved, chunked read_end accepts EOF/reset after 0-chunk, connect timeout failover halves remaining budget across multi-addr resolution. Caveats noted: default proxy port changed 8080->80/1080; optional http-crate/http-interop From<Response> for http::Response<Vec<u8>> uses unbounded read_to_end().unwrap() (features unused by git-bolt-app)."
+
+[[audits.url]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "2.5.7 -> 2.5.9"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch4b-2026-12-02.md): zero unsafe, build = false, fixes host Cow::Borrowed static-table percent-encode bug, narrows blob: origin to http/https/file, encodes ^ in PATH, fixes quadratic dot-dot path scan DoS, preserves host on file://host/C:/ URLs."
 
 [[audits.version_check]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -243,6 +285,18 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.52.6"
 notes = "Line-by-line review of Cargo.toml and src/lib.rs (55 LOC, #![no_std], build = false, zero unsafe blocks, no binary artifacts). Single declarative macro_rules! link! expanding to #[link] extern fn declarations; target-specific prebuilt import libraries live in separate windows_* crates which remain exempted."
+
+[[audits.writeable]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.6.2 -> 0.6.4"
+notes = "Line-by-line delta audit of Cargo.toml and src/*.rs: zero unsafe, build = false, adds Concat/Replace streaming KMP adapters, Either TryWriteable impl, try_writeable_borrow, and delegation macros."
+
+[[audits.yoke]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "0.8.0 -> 0.8.4"
+notes = "Line-by-line delta audit + Fable 5.2 adversarial review (audit-check-gba-batch4a-yoke-2026-12-02.md): fixes backwards CartableOptionPointer Send/Sync bounds and replace_cart unwind UAF via ManuallyDrop; Box::leak replaces NonNull::new_unchecked; transform_mut_yokeable/with_mut_return and *map_with_cart* HRTB bounds verified sound under existing Yokeable contract and C::Target: 'static."
 
 [[audits.zerofrom]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"

@@ -74,10 +74,6 @@ criteria = "agent-safe-to-deploy"
 version = "1.5.6"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.displaydoc]]
-version = "0.2.7"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.flate2]]
 version = "1.1.11"
 criteria = "agent-safe-to-deploy"
@@ -198,10 +194,6 @@ criteria = "agent-safe-to-deploy"
 version = "0.6.4"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.smallvec]]
-version = "1.16.6"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "agent-safe-to-deploy"
@@ -214,32 +206,12 @@ criteria = "agent-safe-to-deploy"
 version = "3.3.0"
 criteria = "agent-safe-to-deploy"
 
-[[exemptions.thiserror]]
-version = "2.0.21"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.thiserror-impl]]
-version = "2.0.21"
-criteria = "agent-safe-to-deploy"
-
 [[exemptions.time]]
 version = "0.3.55"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.time-macros]]
 version = "0.2.32"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.unicode-ident]]
-version = "1.0.27"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.ureq]]
-version = "2.12.1"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.url]]
-version = "2.5.9"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.wasi]]
@@ -300,14 +272,6 @@ criteria = "agent-safe-to-deploy"
 
 [[exemptions.windows_x86_64_msvc]]
 version = "0.52.6"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.writeable]]
-version = "0.6.4"
-criteria = "agent-safe-to-deploy"
-
-[[exemptions.yoke]]
-version = "0.8.4"
 criteria = "agent-safe-to-deploy"
 
 [[exemptions.yoke-derive]]

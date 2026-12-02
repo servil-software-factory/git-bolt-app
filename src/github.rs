@@ -1,6 +1,8 @@
 //! GitHub App JWT authentication and Check Runs API client.
 
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::KeyPair as RsaKeyPair;
+use aws_lc_rs::signature::RSA_PKCS1_SHA256;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::de::DeserializeOwned;
@@ -816,10 +818,21 @@ impl GitHubAppConfig {
             exp: now + 540,
             iss: self.app_id.to_string(),
         };
-        let key = EncodingKey::from_rsa_pem(&self.private_key_pem)
+        let key = decode_rsa_private_key_pem(&self.private_key_pem)
             .map_err(|e| format!("invalid RSA private key PEM: {e}"))?;
-        encode(&Header::new(Algorithm::RS256), &claims, &key)
-            .map_err(|e| format!("JWT signing failed: {e}"))
+        let header_b64 = base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+        let claims_json = serde_json::to_vec(&claims)
+            .map_err(|e| format!("JWT claims serialization failed: {e}"))?;
+        let signing_input = format!("{header_b64}.{}", base64url_encode(&claims_json));
+        let mut sig = vec![0u8; key.public_modulus_len()];
+        key.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut sig,
+        )
+        .map_err(|_| "JWT signing failed".to_string())?;
+        Ok(format!("{signing_input}.{}", base64url_encode(&sig)))
     }
 
     /// Exchange the App JWT for a repository-scoped installation access token.
@@ -1001,6 +1014,134 @@ impl GitHubAppConfig {
             "post_issue_comment",
         )?;
         Ok(())
+    }
+}
+
+/// Encode bytes using unpadded URL-safe Base64 (RFC 4648 §5) for JWT segments.
+fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    let (chunks, rem) = input.as_chunks::<3>();
+    for c in chunks {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match rem {
+        [b0] => {
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
+        }
+        [b0, b1] => {
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            out.push(TABLE[((b1 & 0x0f) << 2) as usize] as char);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Decode standard Base64 (RFC 4648 §4) ignoring ASCII line breaks/spaces, rejecting
+/// non-canonical padding bits, misplaced `=`, or invalid alphabet bytes.
+fn decode_base64_standard(input: &str) -> Result<Vec<u8>, String> {
+    let mut clean = Vec::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        clean.push(b);
+    }
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
+        return Err("base64 length must be a non-zero multiple of 4".to_string());
+    }
+    let val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("invalid base64 byte".to_string()),
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    let (quads, _) = clean.as_chunks::<4>();
+    let num_quads = quads.len();
+    for (qi, q) in quads.iter().enumerate() {
+        let is_last = qi + 1 == num_quads;
+        if q[0] == b'=' || q[1] == b'=' {
+            return Err("invalid base64 padding".to_string());
+        }
+        let v0 = val(q[0])?;
+        let v1 = val(q[1])?;
+        if q[2] == b'=' {
+            if !is_last || q[3] != b'=' || (v1 & 0x0f) != 0 {
+                return Err("invalid base64 padding".to_string());
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        } else if q[3] == b'=' {
+            if !is_last {
+                return Err("invalid base64 padding".to_string());
+            }
+            let v2 = val(q[2])?;
+            if (v2 & 0x03) != 0 {
+                return Err("non-canonical base64 padding bits".to_string());
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+        } else {
+            let v2 = val(q[2])?;
+            let v3 = val(q[3])?;
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+            out.push((v2 << 6) | v3);
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a PEM-encoded RSA private key (PKCS#1 `BEGIN RSA PRIVATE KEY` or
+/// PKCS#8 `BEGIN PRIVATE KEY`) into an `aws-lc-rs` `KeyPair`.
+fn decode_rsa_private_key_pem(pem: &[u8]) -> Result<RsaKeyPair, String> {
+    let text = std::str::from_utf8(pem).map_err(|_| "PEM is not valid UTF-8".to_string())?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header = lines.next().ok_or_else(|| "empty PEM input".to_string())?;
+    let (expected_footer, is_pkcs8) = match header {
+        "-----BEGIN RSA PRIVATE KEY-----" => ("-----END RSA PRIVATE KEY-----", false),
+        "-----BEGIN PRIVATE KEY-----" => ("-----END PRIVATE KEY-----", true),
+        _ => return Err("unsupported PEM header".to_string()),
+    };
+    let mut body = String::new();
+    let mut saw_footer = false;
+    for line in lines {
+        if line == expected_footer {
+            saw_footer = true;
+            break;
+        }
+        if line.starts_with("-----") {
+            return Err("unexpected PEM boundary".to_string());
+        }
+        body.push_str(line);
+    }
+    if !saw_footer {
+        return Err("missing PEM footer".to_string());
+    }
+    // Reject trailing non-whitespace content after the closing boundary.
+    let after_footer = text
+        .split_once(expected_footer)
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    if !after_footer.trim().is_empty() {
+        return Err("unexpected trailing data after PEM footer".to_string());
+    }
+    let der = decode_base64_standard(&body)?;
+    if is_pkcs8 {
+        RsaKeyPair::from_pkcs8(&der).map_err(|_| "invalid PKCS#8 RSA key".to_string())
+    } else {
+        RsaKeyPair::from_der(&der).map_err(|_| "invalid PKCS#1 RSA key".to_string())
     }
 }
 
@@ -1349,5 +1490,193 @@ mod tests {
         );
 
         handle.join().unwrap();
+    }
+
+    fn base64_standard_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        let (chunks, rem) = input.as_chunks::<3>();
+        for c in chunks {
+            let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        }
+        match rem {
+            [b0] => {
+                out.push(TABLE[(b0 >> 2) as usize] as char);
+                out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
+                out.push_str("==");
+            }
+            [b0, b1] => {
+                out.push(TABLE[(b0 >> 2) as usize] as char);
+                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+                out.push(TABLE[((b1 & 0x0f) << 2) as usize] as char);
+                out.push('=');
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn extract_pkcs1_from_pkcs8_rsa(pkcs8: &[u8]) -> &[u8] {
+        fn read_tlv(buf: &[u8]) -> (u8, &[u8], &[u8]) {
+            let tag = buf[0];
+            let (len, hdr) = if buf[1] & 0x80 == 0 {
+                (buf[1] as usize, 2)
+            } else {
+                let n = (buf[1] & 0x7f) as usize;
+                let mut len = 0usize;
+                for &b in &buf[2..2 + n] {
+                    len = (len << 8) | (b as usize);
+                }
+                (len, 2 + n)
+            };
+            (tag, &buf[hdr..hdr + len], &buf[hdr + len..])
+        }
+        let (tag, body, rest) = read_tlv(pkcs8);
+        assert_eq!(tag, 0x30);
+        assert!(rest.is_empty());
+        let (vtag, _ver, body) = read_tlv(body);
+        assert_eq!(vtag, 0x02);
+        let (atag, _alg, body) = read_tlv(body);
+        assert_eq!(atag, 0x30);
+        let (otag, octets, rest) = read_tlv(body);
+        assert_eq!(otag, 0x04);
+        assert!(rest.is_empty());
+        octets
+    }
+
+    fn base64url_decode_test(s: &str) -> Vec<u8> {
+        let mut std_b64: String = s
+            .chars()
+            .map(|c| match c {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            })
+            .collect();
+        while !std_b64.len().is_multiple_of(4) {
+            std_b64.push('=');
+        }
+        decode_base64_standard(&std_b64).unwrap()
+    }
+
+    #[test]
+    fn base64_and_base64url_match_rfc4648_vectors_and_reject_malformed() {
+        assert_eq!(base64url_encode(b""), "");
+        assert_eq!(base64url_encode(b"f"), "Zg");
+        assert_eq!(base64url_encode(b"fo"), "Zm8");
+        assert_eq!(base64url_encode(b"foo"), "Zm9v");
+        assert_eq!(base64url_encode(b"foob"), "Zm9vYg");
+        assert_eq!(base64url_encode(b"fooba"), "Zm9vYmE");
+        assert_eq!(base64url_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64url_encode(&[0xfb, 0xff, 0xbf]), "-_-_");
+
+        assert_eq!(decode_base64_standard("Zg==").unwrap(), b"f");
+        assert_eq!(decode_base64_standard("Zm8=").unwrap(), b"fo");
+        assert_eq!(decode_base64_standard("Zm9v\r\nYmFy\n").unwrap(), b"foobar");
+        // Reject empty, bad length, non-canonical unused bits, misplaced '=', bad chars.
+        assert!(decode_base64_standard("").is_err());
+        assert!(decode_base64_standard("Zg=").is_err());
+        assert!(decode_base64_standard("Zh==").is_err()); // non-zero low nibble
+        assert!(decode_base64_standard("Zm9=").is_err()); // non-zero low 2 bits
+        assert!(decode_base64_standard("Zg==AAAA").is_err());
+        assert!(decode_base64_standard("Zm9!").is_err());
+    }
+
+    #[test]
+    fn mint_jwt_signs_verifiable_rs256_for_pkcs8_and_pkcs1_and_rejects_bad_pem() {
+        use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+        use aws_lc_rs::rsa::KeySize;
+        use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
+        let pkcs8_der: Pkcs8V1Der<'static> = kp.as_der().unwrap();
+        let pkcs1_der = extract_pkcs1_from_pkcs8_rsa(pkcs8_der.as_ref());
+
+        let wrap_pem = |label: &str, der: &[u8]| -> Vec<u8> {
+            let b64 = base64_standard_encode(der);
+            let mut pem = format!("-----BEGIN {label}-----\n");
+            for chunk in b64.as_bytes().chunks(64) {
+                pem.push_str(std::str::from_utf8(chunk).unwrap());
+                pem.push('\n');
+            }
+            pem.push_str(&format!("-----END {label}-----\n"));
+            pem.into_bytes()
+        };
+
+        for (label, der) in [
+            ("PRIVATE KEY", pkcs8_der.as_ref()),
+            ("RSA PRIVATE KEY", pkcs1_der),
+        ] {
+            let pem = wrap_pem(label, der);
+            let cfg = GitHubAppConfig::new(12345, pem, "https://api.github.com".to_string());
+            let jwt = cfg.mint_jwt().unwrap();
+            let parts: Vec<&str> = jwt.split('.').collect();
+            assert_eq!(parts.len(), 3, "JWT must have 3 dot-separated segments");
+
+            let hdr: Value = serde_json::from_slice(&base64url_decode_test(parts[0])).unwrap();
+            assert_eq!(hdr["alg"], "RS256");
+            assert_eq!(hdr["typ"], "JWT");
+
+            let claims: Value = serde_json::from_slice(&base64url_decode_test(parts[1])).unwrap();
+            assert_eq!(claims["iss"], "12345");
+            let iat = claims["iat"].as_u64().unwrap();
+            let exp = claims["exp"].as_u64().unwrap();
+            assert_eq!(exp - iat, 600);
+
+            let sig = base64url_decode_test(parts[2]);
+            let signing_input = format!("{}.{}", parts[0], parts[1]);
+            let pubkey =
+                UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, kp.public_key().as_ref());
+            pubkey
+                .verify(signing_input.as_bytes(), &sig)
+                .expect("minted JWT RS256 signature must verify");
+        }
+
+        // CRLF line endings work identically.
+        let crlf_pem: Vec<u8> = String::from_utf8(wrap_pem("RSA PRIVATE KEY", pkcs1_der))
+            .unwrap()
+            .replace('\n', "\r\n")
+            .into_bytes();
+        let crlf_cfg = GitHubAppConfig::new(12345, crlf_pem, "https://api.github.com".to_string());
+        assert!(crlf_cfg.mint_jwt().is_ok());
+
+        // Malformed PEM rejection checks (must never echo key material into errors).
+        assert!(decode_rsa_private_key_pem(b"").is_err());
+        assert!(
+            decode_rsa_private_key_pem(
+                b"-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n"
+            )
+            .is_err()
+        );
+        assert!(decode_rsa_private_key_pem(b"-----BEGIN PRIVATE KEY-----\nAAAA\n").is_err());
+        assert!(
+            decode_rsa_private_key_pem(
+                b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n"
+            )
+            .is_err()
+        );
+        // Encrypted legacy PEM headers fail closed.
+        assert!(
+            decode_rsa_private_key_pem(
+                b"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n"
+            )
+            .is_err()
+        );
+        // Literal `\n`-escaped single-line secret must never leak into the error string.
+        let escaped_secret =
+            b"-----BEGIN RSA PRIVATE KEY-----\\nSECRET_KEY_MATERIAL_DO_NOT_LEAK\\n-----END RSA PRIVATE KEY-----";
+        let leak_err = decode_rsa_private_key_pem(escaped_secret).unwrap_err();
+        assert!(
+            !leak_err.contains("SECRET_KEY_MATERIAL"),
+            "error leaked secret: {leak_err}"
+        );
+        let mut with_trailing = wrap_pem("PRIVATE KEY", pkcs8_der.as_ref());
+        with_trailing.extend_from_slice(b"extra-garbage\n");
+        assert!(decode_rsa_private_key_pem(&with_trailing).is_err());
     }
 }

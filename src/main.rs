@@ -267,9 +267,7 @@ fn process_target(cfg: &GitHubAppConfig, target: &CheckTarget) -> Result<(), Str
             },
         };
 
-        let work_dir = tempfile::Builder::new()
-            .prefix("git-bolt-app-")
-            .tempdir()
+        let work_dir = git_bolt_app::tempdir::TempDir::with_prefix("git-bolt-app-")
             .map_err(|e| format!("create temp dir: {e}"))?;
 
         fetch_pr_into_bare_repo(
@@ -329,9 +327,7 @@ fn process_merge_command(cfg: &GitHubAppConfig, cmd: &MergeCommand) -> Result<()
         let pr = cfg.get_pull_request(&token, &cmd.owner, &cmd.repo, cmd.pr_number)?;
         validate_pr_mergeable(&pr, cmd.expected_head_sha.as_deref())?;
 
-        let work_dir = tempfile::Builder::new()
-            .prefix("git-bolt-merge-")
-            .tempdir()
+        let work_dir = git_bolt_app::tempdir::TempDir::with_prefix("git-bolt-merge-")
             .map_err(|e| format!("create temp dir: {e}"))?;
         let bot_email = format!("{}+git-bolt-app[bot]@users.noreply.github.com", cfg.app_id);
         let req = MergeRequest {

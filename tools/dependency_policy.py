@@ -221,7 +221,7 @@ def a_dev_only_gpl_crate_outside(stage):
 
 
 def an_unaudited_crate(stage):
-    strip_audit_evidence(stage / "repo", "typenum")
+    strip_audit_evidence(stage / "repo", "httpdate")
 
 
 def unreadable_yank_status(stage):
@@ -248,7 +248,7 @@ CONTROLS = [
     ("a registry outside allow-registry", a_disallowed_source, ["sources"]),
     ("a crate copied into the checkout and taken by path", a_crate_taken_by_path, ["by path"]),
     ("a dev-only GPL crate outside the workspace (tests include-dev)", a_dev_only_gpl_crate_outside, ["by path", "licenses"]),
-    ("a shipped crate with all audit evidence stripped (typenum)", an_unaudited_crate, ["audits"]),
+    ("a shipped crate with all audit evidence stripped (httpdate)", an_unaudited_crate, ["audits"]),
     ("versions whose yank status cannot be read (-D index-failure)", unreadable_yank_status, ["advisories"]),
     ("nothing planted: every check passes", lambda _stage: None, []),
 ]

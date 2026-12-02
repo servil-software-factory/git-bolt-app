@@ -1,11 +1,7 @@
 //! GitHub webhook HMAC-SHA256 signature verification and event parsing.
 
-use hmac::{Hmac, Mac};
+use aws_lc_rs::hmac;
 use serde::Deserialize;
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Verify GitHub's `X-Hub-Signature-256` header (`sha256=<64-lower-hex>`) in constant time.
 pub fn verify_signature(secret: &[u8], body: &[u8], sig_header: &str) -> bool {
@@ -15,22 +11,17 @@ pub fn verify_signature(secret: &[u8], body: &[u8], sig_header: &str) -> bool {
     let Some(provided) = decode_hex_32(hex_sig) else {
         return false;
     };
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
-        return false;
-    };
-    mac.update(body);
-    let expected: &[u8] = &mac.finalize().into_bytes();
-    bool::from(expected.ct_eq(&provided))
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    hmac::verify(&key, body, &provided).is_ok()
 }
 
 /// Compute the `sha256=<hex>` header value for a webhook payload (used in tests).
 pub fn sign_payload(secret: &[u8], body: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
-    mac.update(body);
-    let bytes = mac.finalize().into_bytes();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let tag = hmac::sign(&key, body);
     let mut out = String::with_capacity(7 + 64);
     out.push_str("sha256=");
-    for b in bytes {
+    for &b in tag.as_ref() {
         use std::fmt::Write;
         let _ = write!(&mut out, "{b:02x}");
     }
@@ -98,10 +89,7 @@ pub fn is_valid_branch_name(name: &str) -> bool {
         return false;
     }
     for component in name.split('/') {
-        if component.is_empty()
-            || component.starts_with('.')
-            || component.ends_with(".lock")
-        {
+        if component.is_empty() || component.starts_with('.') || component.ends_with(".lock") {
             return false;
         }
     }
@@ -409,5 +397,42 @@ pub fn parse_event(event_name: &str, body: &[u8]) -> Result<Option<CheckTarget>,
             )?))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sign_payload, verify_signature};
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_test_case_2() {
+        // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+        let expected = "sha256=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        let got = sign_payload(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(got, expected);
+        assert!(verify_signature(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            expected
+        ));
+        assert!(!verify_signature(
+            b"Jefe",
+            b"what do ya want for nothing!",
+            expected
+        ));
+        assert!(!verify_signature(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            "sha256=short"
+        ));
+        assert!(!verify_signature(
+            b"Jefe",
+            b"what do ya want for nothing?",
+            "md5=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        ));
+        // Empty secret does not panic.
+        let empty_sig = sign_payload(b"", b"payload");
+        assert!(verify_signature(b"", b"payload", &empty_sig));
+        assert!(!verify_signature(b"", b"other", &empty_sig));
     }
 }

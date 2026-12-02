@@ -4,5 +4,6 @@
 
 pub mod github;
 pub mod merge;
+pub mod tempdir;
 pub mod verify;
 pub mod webhook;

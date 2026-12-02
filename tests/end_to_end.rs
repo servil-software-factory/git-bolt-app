@@ -3,6 +3,7 @@ use git_bolt::chain::{CommitmentStatus, add_blake3_headers_to_commit, verify_com
 use git_bolt::git::{GitRepo, ObjKind};
 use git_bolt::hex::decode_lower_hex;
 use git_bolt_app::merge::{MergeRequest, execute_merge_against_remote, sanitize_comment_error};
+use git_bolt_app::tempdir::TempDir;
 use git_bolt_app::verify::verify_pr_commits;
 use git_bolt_app::webhook::{
     MergeMode, WebhookJob, is_valid_branch_name, is_valid_github_clone_url, is_valid_sha,
@@ -11,7 +12,6 @@ use git_bolt_app::webhook::{
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")

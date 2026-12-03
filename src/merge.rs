@@ -12,9 +12,11 @@ use crate::verify::{
 };
 use crate::webhook::{MergeMode, is_valid_branch_name, is_valid_github_clone_url, is_valid_sha};
 use git_bolt::canonical::ContextKeys;
-use git_bolt::chain::{CommitmentStatus, add_blake3_headers_to_commit, verify_commit_chain};
-use git_bolt::git::GitRepo;
-use git_bolt::hex::{decode_lower_hex, to_hex};
+use git_bolt::chain::{
+    CommitmentStatus, add_blake3_headers_to_commit_oid, verify_commit_chain_oid,
+};
+use git_bolt::git::{GitOid, GitRepo};
+use git_bolt::hex::to_hex;
 use std::path::Path;
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -48,25 +50,24 @@ impl MergeStampResult {
     /// Render a concise PR status comment reporting the stamped commit and its reliance boundary.
     pub fn to_comment_markdown(&self, base_ref: &str, commenter: &str) -> String {
         let short_sha = &self.stamped_commit_sha[..self.stamped_commit_sha.len().min(12)];
-        let provenance = if self.pr_author_stamped_count == self.pr_commit_count
-            && self.pr_commit_count > 0
-        {
-            format!(
-                "All {} PR commit(s) already carried verified author-side BLAKE3 commitments.",
-                self.pr_commit_count
-            )
-        } else {
-            let plain_count = self
-                .pr_commit_count
-                .saturating_sub(self.pr_author_stamped_count);
-            format!(
-                "{plain_count} of {} PR commit(s) had no author-side `bolt-*` headers; \
+        let provenance =
+            if self.pr_author_stamped_count == self.pr_commit_count && self.pr_commit_count > 0 {
+                format!(
+                    "All {} PR commit(s) already carried verified author-side BLAKE3 commitments.",
+                    self.pr_commit_count
+                )
+            } else {
+                let plain_count = self
+                    .pr_commit_count
+                    .saturating_sub(self.pr_author_stamped_count);
+                format!(
+                    "{plain_count} of {} PR commit(s) had no author-side `bolt-*` headers; \
                  this BLAKE3 commitment was computed by `git-bolt-app` at merge time from \
                  objects fetched from GitHub (protecting `{base_ref}` from post-merge tampering, \
                  while relying on GitHub for the un-stamped PR input).",
-                self.pr_commit_count
-            )
-        };
+                    self.pr_commit_count
+                )
+            };
         format!(
             "Merged into `{base_ref}` via `/bolt-merge {}` (requested by @{commenter}).\n\n\
              - **Commit (SHA-1):** `{}` (`{short_sha}`)\n\
@@ -122,7 +123,10 @@ pub fn merge_and_stamp_in_bare_repo(
     if !is_valid_sha(req.expected_base_sha) || !is_valid_sha(req.expected_head_sha) {
         return Err("base_sha and head_sha must be valid 40-hex Git OIDs".to_string());
     }
-    if req.expected_base_sha.eq_ignore_ascii_case(req.expected_head_sha) {
+    if req
+        .expected_base_sha
+        .eq_ignore_ascii_case(req.expected_head_sha)
+    {
         return Err("PR head equals base commit; nothing to merge".to_string());
     }
 
@@ -238,44 +242,40 @@ pub fn merge_and_stamp_in_bare_repo(
         clean_title
     };
 
-    let (author_name, author_email, commit_msg, commit_args): (
-        String,
-        String,
-        String,
-        Vec<&str>,
-    ) = match req.mode {
-        MergeMode::Merge => (
-            req.bot_name.to_string(),
-            req.bot_email.to_string(),
-            format!(
-                "Merge pull request #{}: {subject}\n\n\
-                 Merged and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
-                req.pr_number, req.commenter
-            ),
-            vec![
-                "commit-tree",
-                &merged_tree,
-                "-p",
-                req.expected_base_sha,
-                "-p",
-                req.expected_head_sha,
-            ],
-        ),
-        MergeMode::Squash => {
-            let (an, ae) = read_commit_author(bare_dir, req.expected_head_sha)
-                .unwrap_or_else(|| (req.bot_name.to_string(), req.bot_email.to_string()));
-            (
-                an,
-                ae,
+    let (author_name, author_email, commit_msg, commit_args): (String, String, String, Vec<&str>) =
+        match req.mode {
+            MergeMode::Merge => (
+                req.bot_name.to_string(),
+                req.bot_email.to_string(),
                 format!(
-                    "{subject} (#{})\n\n\
-                     Squashed and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
+                    "Merge pull request #{}: {subject}\n\n\
+                 Merged and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
                     req.pr_number, req.commenter
                 ),
-                vec!["commit-tree", &merged_tree, "-p", req.expected_base_sha],
-            )
-        }
-    };
+                vec![
+                    "commit-tree",
+                    &merged_tree,
+                    "-p",
+                    req.expected_base_sha,
+                    "-p",
+                    req.expected_head_sha,
+                ],
+            ),
+            MergeMode::Squash => {
+                let (an, ae) = read_commit_author(bare_dir, req.expected_head_sha)
+                    .unwrap_or_else(|| (req.bot_name.to_string(), req.bot_email.to_string()));
+                (
+                    an,
+                    ae,
+                    format!(
+                        "{subject} (#{})\n\n\
+                     Squashed and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
+                        req.pr_number, req.commenter
+                    ),
+                    vec!["commit-tree", &merged_tree, "-p", req.expected_base_sha],
+                )
+            }
+        };
 
     let mut full_args = commit_args;
     full_args.push("-m");
@@ -300,13 +300,13 @@ pub fn merge_and_stamp_in_bare_repo(
     }
 
     // Stamp with `git-bolt` and independently verify the complete commitment chain before pushing.
-    let plain_oid = decode_lower_hex::<20>(&plain_commit_sha)
-        .map_err(|e| format!("invalid plain commit OID {plain_commit_sha}: {e}"))?;
     let mut repo = GitRepo::open(Some(bare_dir)).map_err(|e| format!("open bare repo: {e}"))?;
-    let stamped_oid = add_blake3_headers_to_commit(&mut repo, &plain_oid)
+    let plain_oid = GitOid::from_hex(&plain_commit_sha, repo.object_format)
+        .map_err(|e| format!("invalid plain commit OID {plain_commit_sha}: {e}"))?;
+    let stamped_oid = add_blake3_headers_to_commit_oid(&mut repo, &plain_oid)
         .map_err(|e| format!("stamp merge commit with git-bolt: {e}"))?;
     let ctx = ContextKeys::default();
-    let report = verify_commit_chain(&mut repo, &ctx, &stamped_oid, None, false, true)
+    let report = verify_commit_chain_oid(&mut repo, &ctx, &stamped_oid, None, false, true)
         .map_err(|e| format!("verify stamped commit: {e:?}"))?;
     if report.status != CommitmentStatus::Verified {
         return Err(format!(
@@ -321,7 +321,7 @@ pub fn merge_and_stamp_in_bare_repo(
 
     Ok(MergeStampResult {
         plain_commit_sha,
-        stamped_commit_sha: to_hex(&stamped_oid),
+        stamped_commit_sha: stamped_oid.to_hex(),
         blake3_id,
         mode: req.mode,
         pr_commit_count: pr_check.commits.len(),
@@ -433,13 +433,7 @@ pub fn sanitize_comment_error(err: &str) -> String {
     let cleaned: String = err
         .chars()
         .take(500)
-        .map(|c| {
-            if c.is_control() && c != '\n' {
-                ' '
-            } else {
-                c
-            }
-        })
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect();
     cleaned.replace("```", "'''")
 }

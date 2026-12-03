@@ -1,9 +1,9 @@
 //! PR commit-range verification backed directly by `git_bolt::chain`.
 
 use git_bolt::canonical::ContextKeys;
-use git_bolt::chain::{CommitmentStatus, VerifySession, inspect_commit_chain_in_session};
-use git_bolt::git::GitRepo;
-use git_bolt::hex::{decode_lower_hex, to_hex};
+use git_bolt::chain::{CommitmentStatus, VerifySession, inspect_commit_chain_in_session_oid};
+use git_bolt::git::{GitOid, GitRepo};
+use git_bolt::hex::to_hex;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -85,7 +85,9 @@ impl PrVerification {
                     md.push_str(&format!("| `{short}` | **Malformed** | {message} |\n"));
                 }
                 CommitmentStatus::DigestMismatch { message } => {
-                    md.push_str(&format!("| `{short}` | **Digest mismatch** | {message} |\n"));
+                    md.push_str(&format!(
+                        "| `{short}` | **Digest mismatch** | {message} |\n"
+                    ));
                 }
             }
         }
@@ -109,7 +111,7 @@ pub fn verify_pr_commits(
     head_sha: &str,
 ) -> Result<PrVerification, String> {
     if !crate::webhook::is_valid_sha(base_sha) || !crate::webhook::is_valid_sha(head_sha) {
-        return Err("base_sha and head_sha must be valid 40-hex Git OIDs".to_string());
+        return Err("base_sha and head_sha must be valid 40- or 64-hex Git OIDs".to_string());
     }
     let shas = list_commit_range(repo_dir, base_sha, head_sha)?;
     let mut repo = GitRepo::open(Some(repo_dir)).map_err(|e| format!("open repo: {e}"))?;
@@ -118,10 +120,11 @@ pub fn verify_pr_commits(
     let mut commits = Vec::with_capacity(shas.len());
 
     for sha_str in shas {
-        let oid = decode_lower_hex::<20>(&sha_str)
+        let oid = GitOid::from_hex(&sha_str, repo.object_format)
             .map_err(|e| format!("invalid commit OID {sha_str}: {e}"))?;
-        let report = inspect_commit_chain_in_session(&mut repo, &ctx, &oid, None, true, &mut session)
-            .map_err(|e| format!("object store read error at {sha_str}: {e:?}"))?;
+        let report =
+            inspect_commit_chain_in_session_oid(&mut repo, &ctx, &oid, None, true, &mut session)
+                .map_err(|e| format!("object store read error at {sha_str}: {e:?}"))?;
         let blake3_id = report.digest.map(|d| to_hex(&d));
         commits.push(CommitCheck {
             sha1: sha_str,
@@ -169,11 +172,19 @@ pub fn fetch_pr_into_bare_repo(
     if !crate::webhook::is_valid_sha(base_sha) || !crate::webhook::is_valid_sha(head_sha) {
         return Err("invalid base_sha or head_sha".to_string());
     }
-    let _ = run_git_capture(
-        None,
-        &["init", "--bare", "--quiet", &bare_dir.to_string_lossy()],
-        None,
-    )?;
+    let bare_s = bare_dir.to_string_lossy();
+    let init_args: Vec<&str> = if head_sha.len() == 64 {
+        vec![
+            "init",
+            "--bare",
+            "--quiet",
+            "--object-format=sha256",
+            &bare_s,
+        ]
+    } else {
+        vec!["init", "--bare", "--quiet", &bare_s]
+    };
+    let _ = run_git_capture(None, &init_args, None)?;
 
     let head_refspec = match pr_number {
         Some(num) => format!("+refs/pull/{num}/head:refs/heads/pr-head"),
@@ -183,7 +194,15 @@ pub fn fetch_pr_into_bare_repo(
 
     let _ = run_git_capture(
         Some(bare_dir),
-        &["fetch", "--no-tags", "--quiet", "--", clone_url, &head_refspec, &base_refspec],
+        &[
+            "fetch",
+            "--no-tags",
+            "--quiet",
+            "--",
+            clone_url,
+            &head_refspec,
+            &base_refspec,
+        ],
         Some(install_token),
     )?;
     Ok(())
@@ -199,8 +218,16 @@ fn encode_base64(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -251,7 +278,10 @@ pub(crate) fn run_git_output_with_env(
         cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
         cmd.env("GIT_CONFIG_VALUE_0", "");
         cmd.env("GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader");
-        cmd.env("GIT_CONFIG_VALUE_1", format!("AUTHORIZATION: basic {basic}"));
+        cmd.env(
+            "GIT_CONFIG_VALUE_1",
+            format!("AUTHORIZATION: basic {basic}"),
+        );
     } else {
         cmd.env("GIT_CONFIG_COUNT", "1");
         cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
@@ -264,7 +294,9 @@ pub(crate) fn run_git_output_with_env(
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("failed to spawn git: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn git: {e}"))?;
     let deadline = Instant::now() + GIT_TIMEOUT;
     loop {
         match child.try_wait() {
@@ -273,7 +305,11 @@ pub(crate) fn run_git_output_with_env(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()));
+                    return Err(format!(
+                        "git {:?} timed out after {}s",
+                        args,
+                        GIT_TIMEOUT.as_secs()
+                    ));
                 }
                 thread::sleep(Duration::from_millis(25));
             }

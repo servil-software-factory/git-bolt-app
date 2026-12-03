@@ -51,9 +51,9 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Validate that `s` is a strict 40-character hexadecimal Git OID.
+/// Validate that `s` is a strict 40-character (SHA-1) or 64-character (SHA-256) hexadecimal Git OID.
 pub fn is_valid_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Validate a GitHub username/login (`[A-Za-z0-9-]`, non-empty, no leading/trailing `-`).

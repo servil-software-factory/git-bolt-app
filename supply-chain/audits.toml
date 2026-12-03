@@ -136,6 +136,12 @@ criteria = "agent-safe-to-deploy"
 version = "1.1.0+532ec3944b8898349c7679cbe1d1f46b32d3e4a0"
 notes = "Byte-for-byte reproducible .crate (SHA-256 af737022a95d509b7ffd625c5a7fabb8a2ff1db275b3ca498c254302574c9bcf) built from servil-software-factory/git-bolt@b816fe0f2187e9682f1de9ce91980fcb380531f4 (tag v1.1.0+blake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596): zero unsafe, 63/63 nextest, 15/15 planted-fault controls, 2-family RC delta audit."
 
+[[audits.git-bolt]]
+who = "John Servil <johnserviltech@proton.me>"
+criteria = "agent-safe-to-deploy"
+delta = "1.1.0+532ec3944b8898349c7679cbe1d1f46b32d3e4a0 -> 1.2.0"
+notes = "First-party Servil Software Factory release v1.2.0+blake3-c19a4c73a9e308e602cb91df6f1862489835cf0c512d5b14c863692d9a9077e0 (commit a2ee78f4): native SHA-256 Git repo support, two-family RC delta audited (gpt-6.2-astra + claude-fable-5.2), 0 unsafe, 0 debug_assert!, 66/66 tests, 15/15 controls, Lean 4 proofs (0 sorry)."
+
 [[audits.icu_locale_core]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"

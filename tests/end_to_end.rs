@@ -118,7 +118,11 @@ fn pr_with_all_bolt_commits_passes_verification() {
     let c2 = commit_with_bolt(tmp.path(), "b.txt", "beta\n", "bolt commit 2");
 
     let res = verify_pr_commits(tmp.path(), &base, &c2).unwrap();
-    assert!(res.all_verified(), "expected all commits verified: {:?}", res.commits);
+    assert!(
+        res.all_verified(),
+        "expected all commits verified: {:?}",
+        res.commits
+    );
     assert_eq!(res.commits.len(), 2);
     assert_eq!(res.commits[0].sha1, c1);
     assert_eq!(res.commits[1].sha1, c2);
@@ -174,7 +178,9 @@ fn pr_with_tampered_bolt_tree_header_fails_with_digest_mismatch() {
     assert!(flipped, "expected bolt-tree header in carrying commit");
 
     let repo = GitRepo::open(Some(tmp.path())).unwrap();
-    let bad_oid = repo.hash_object_write(ObjKind::Commit, tampered.as_bytes()).unwrap();
+    let bad_oid = repo
+        .hash_object_write(ObjKind::Commit, tampered.as_bytes())
+        .unwrap();
     let bad_hex = git_bolt::hex::to_hex(&bad_oid);
     git(tmp.path(), &["reset", "--hard", "-q", &bad_hex]);
 
@@ -192,8 +198,12 @@ fn validates_github_clone_urls_and_commit_shas() {
     assert!(is_valid_github_clone_url("https://github.com/org/repo"));
     assert!(!is_valid_github_clone_url("file:///etc/passwd"));
     assert!(!is_valid_github_clone_url("ext::sh -c id"));
-    assert!(!is_valid_github_clone_url("https://evil.example/org/repo.git"));
-    assert!(!is_valid_github_clone_url("https://github.com/org/../other.git"));
+    assert!(!is_valid_github_clone_url(
+        "https://evil.example/org/repo.git"
+    ));
+    assert!(!is_valid_github_clone_url(
+        "https://github.com/org/../other.git"
+    ));
 
     assert!(is_valid_sha("0123456789abcdef0123456789abcdef01234567"));
     assert!(!is_valid_sha("--upload-pack=sh"));
@@ -234,8 +244,16 @@ fn webhook_parses_bolt_merge_commands_and_ignores_quotes_and_issues() {
         parse_merge_command_body("Thanks! Once CI passes I will run\n/bolt-merge"),
         None
     );
-    assert!(parse_merge_command_body("/bolt-merge bogus").unwrap().is_err());
-    assert!(parse_merge_command_body("/bolt-merge squash notasha").unwrap().is_err());
+    assert!(
+        parse_merge_command_body("/bolt-merge bogus")
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        parse_merge_command_body("/bolt-merge squash notasha")
+            .unwrap()
+            .is_err()
+    );
 
     let pr_comment = format!(
         r#"{{
@@ -301,7 +319,10 @@ fn setup_remote_with_pr(
         &["remote", "add", "origin", &remote.path().to_string_lossy()],
     );
     let base_sha = commit_with_bolt(work.path(), "base.txt", "base\n", "base commit");
-    git(work.path(), &["push", "-q", "origin", "main:refs/heads/main"]);
+    git(
+        work.path(),
+        &["push", "-q", "origin", "main:refs/heads/main"],
+    );
 
     git(work.path(), &["checkout", "-q", "-b", "pr-branch"]);
     let head_sha = if stamp_pr {
@@ -318,7 +339,8 @@ fn setup_remote_with_pr(
 #[test]
 fn merge_time_stamping_creates_verified_merge_and_squash_commits_and_pushes_ff() {
     // 1. Two-parent `/bolt-merge` on a plain contributor PR
-    let (remote, _work, base_sha, head_sha) = setup_remote_with_pr(17, "feat.txt", "hello\n", false);
+    let (remote, _work, base_sha, head_sha) =
+        setup_remote_with_pr(17, "feat.txt", "hello\n", false);
     let scratch = TempDir::new().unwrap();
     let req = MergeRequest {
         pr_number: 17,
@@ -433,7 +455,13 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
     let bad_hex = git_bolt::hex::to_hex(&bad_oid);
     git(
         work.path(),
-        &["push", "-q", "--force", "origin", &format!("{bad_hex}:refs/pull/21/head")],
+        &[
+            "push",
+            "-q",
+            "--force",
+            "origin",
+            &format!("{bad_hex}:refs/pull/21/head"),
+        ],
     );
 
     for mode in [MergeMode::Merge, MergeMode::Squash] {
@@ -457,8 +485,14 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
             || Ok(()),
         )
         .unwrap_err();
-        assert!(err.contains("digest mismatch"), "expected digest mismatch, got: {err}");
-        assert_eq!(git(remote.path(), &["rev-parse", "refs/heads/main"]), base_sha);
+        assert!(
+            err.contains("digest mismatch"),
+            "expected digest mismatch, got: {err}"
+        );
+        assert_eq!(
+            git(remote.path(), &["rev-parse", "refs/heads/main"]),
+            base_sha
+        );
     }
 
     // 2. Merge conflict is refused cleanly with conflicting path named.
@@ -466,7 +500,10 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
         setup_remote_with_pr(22, "base.txt", "pr-side\n", false);
     git(work_c.path(), &["checkout", "-q", "main"]);
     let moved_base = commit_with_bolt(work_c.path(), "base.txt", "main-side\n", "main edit");
-    git(work_c.path(), &["push", "-q", "origin", "main:refs/heads/main"]);
+    git(
+        work_c.path(),
+        &["push", "-q", "origin", "main:refs/heads/main"],
+    );
 
     // 2a. Stale expected_base_sha (concurrent base advance) is rejected immediately.
     let scratch_stale = TempDir::new().unwrap();
@@ -489,7 +526,10 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
         || Ok(()),
     )
     .unwrap_err();
-    assert!(err.contains("moved concurrently"), "unexpected error: {err}");
+    assert!(
+        err.contains("moved concurrently"),
+        "unexpected error: {err}"
+    );
 
     // 2b. With updated base SHA, merge conflict is cleanly reported and remote untouched.
     let scratch_conf = TempDir::new().unwrap();
@@ -505,8 +545,14 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
         || Ok(()),
     )
     .unwrap_err();
-    assert!(err.contains("merge conflict") && err.contains("base.txt"), "unexpected error: {err}");
-    assert_eq!(git(remote_c.path(), &["rev-parse", "refs/heads/main"]), moved_base);
+    assert!(
+        err.contains("merge conflict") && err.contains("base.txt"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        git(remote_c.path(), &["rev-parse", "refs/heads/main"]),
+        moved_base
+    );
 
     // 3. Already-merged PR head (ancestor of base) is refused cleanly.
     let scratch_anc = TempDir::new().unwrap();
@@ -523,7 +569,13 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
     };
     git(
         work_c.path(),
-        &["push", "-q", "--force", "origin", &format!("{base_c}:refs/pull/22/head")],
+        &[
+            "push",
+            "-q",
+            "--force",
+            "origin",
+            &format!("{base_c}:refs/pull/22/head"),
+        ],
     );
     let err = execute_merge_against_remote(
         scratch_anc.path(),
@@ -533,7 +585,10 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
         || Ok(()),
     )
     .unwrap_err();
-    assert!(err.contains("already an ancestor"), "unexpected error: {err}");
+    assert!(
+        err.contains("already an ancestor"),
+        "unexpected error: {err}"
+    );
 
     // 4. Pre-push TOCTOU re-check abort (e.g. PR closed or converted to draft mid-merge) prevents push!
     let (remote_t, _work_t, base_t, head_t) =
@@ -559,7 +614,10 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
     )
     .unwrap_err();
     assert!(err.contains("not open"), "unexpected error: {err}");
-    assert_eq!(git(remote_t.path(), &["rev-parse", "refs/heads/main"]), base_t);
+    assert_eq!(
+        git(remote_t.path(), &["rev-parse", "refs/heads/main"]),
+        base_t
+    );
 
     // 5. Error sanitization neutralizes Markdown code-fence escapes and control bytes.
     assert_eq!(

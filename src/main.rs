@@ -40,8 +40,16 @@ struct DeliveryCache {
 }
 
 impl DeliveryCache {
-    /// Returns `true` if `delivery_id` is new and has been recorded; `false` if duplicate.
-    fn record_if_new(&mut self, delivery_id: &str) -> bool {
+    /// Returns `true` if `delivery_id` was recorded within `DELIVERY_TTL`.
+    fn is_seen(&self, delivery_id: &str) -> bool {
+        let now = Instant::now();
+        self.seen
+            .get(delivery_id)
+            .is_some_and(|ts| now.saturating_duration_since(*ts) < DELIVERY_TTL)
+    }
+
+    /// Record `delivery_id` after the delivery has been accepted or handled cleanly.
+    fn record(&mut self, delivery_id: &str) {
         let now = Instant::now();
         if self.seen.len() >= MAX_DELIVERY_CACHE {
             self.seen
@@ -50,13 +58,7 @@ impl DeliveryCache {
                 self.seen.clear();
             }
         }
-        if let Some(ts) = self.seen.get(delivery_id)
-            && now.saturating_duration_since(*ts) < DELIVERY_TTL
-        {
-            return false;
-        }
         self.seen.insert(delivery_id.to_owned(), now);
-        true
     }
 }
 
@@ -191,24 +193,52 @@ fn handle_http_request(
     if !verify_signature(webhook_secret, &body, &sig) {
         return (401, "invalid signature\n".into());
     }
-    if let Some(ref did) = delivery_id
-        && !deliveries.record_if_new(did)
-    {
+    dispatch_verified_webhook(
+        &event_name,
+        &body,
+        delivery_id.as_deref(),
+        merge_stamping_enabled,
+        deliveries,
+        tx,
+    )
+}
+
+fn dispatch_verified_webhook(
+    event_name: &str,
+    body: &[u8],
+    delivery_id: Option<&str>,
+    merge_stamping_enabled: bool,
+    deliveries: &mut DeliveryCache,
+    tx: &mpsc::SyncSender<WebhookJob>,
+) -> (u16, String) {
+    if delivery_id.is_some_and(|did| deliveries.is_seen(did)) {
         return (200, "duplicate delivery\n".into());
     }
 
-    match parse_webhook_job(&event_name, &body) {
+    match parse_webhook_job(event_name, body) {
         Ok(Some(WebhookJob::MergeCommand(_))) if !merge_stamping_enabled => {
+            if let Some(did) = delivery_id {
+                deliveries.record(did);
+            }
             (200, "merge stamping disabled\n".into())
         }
         Ok(Some(job)) => {
             if tx.try_send(job).is_ok() {
+                if let Some(did) = delivery_id {
+                    deliveries.record(did);
+                }
                 (202, "accepted\n".into())
             } else {
+                // Do not poison the dedupe cache on 503 so a subsequent redelivery can be accepted.
                 (503, "queue full\n".into())
             }
         }
-        Ok(None) => (200, "ignored\n".into()),
+        Ok(None) => {
+            if let Some(did) = delivery_id {
+                deliveries.record(did);
+            }
+            (200, "ignored\n".into())
+        }
         Err(e) => (400, format!("{e}\n")),
     }
 }
@@ -342,5 +372,118 @@ fn process_merge_command(cfg: &GitHubAppConfig, cmd: &MergeCommand) -> Result<()
             let _ = cfg.post_issue_comment(&token, &cmd.owner, &cmd.repo, cmd.pr_number, &msg);
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_pr_payload() -> Vec<u8> {
+        let base = "a".repeat(40);
+        let head = "b".repeat(40);
+        format!(
+            r#"{{
+              "action": "opened",
+              "installation": {{ "id": 42 }},
+              "repository": {{
+                "name": "repo",
+                "clone_url": "https://github.com/org/repo.git",
+                "owner": {{ "login": "org" }}
+              }},
+              "pull_request": {{
+                "number": 7,
+                "base": {{ "sha": "{base}" }},
+                "head": {{ "sha": "{head}" }}
+              }}
+            }}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn queue_full_503_does_not_poison_delivery_dedupe_cache() {
+        let (tx, rx) = mpsc::sync_channel::<WebhookJob>(1);
+        let mut deliveries = DeliveryCache::default();
+        let body = sample_pr_payload();
+
+        // Fill the single queue slot with delivery-1.
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                &body,
+                Some("delivery-1"),
+                false,
+                &mut deliveries,
+                &tx,
+            ),
+            (202, "accepted\n".to_string())
+        );
+
+        // delivery-2 arrives while queue is full -> 503, must NOT be cached.
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                &body,
+                Some("delivery-2"),
+                false,
+                &mut deliveries,
+                &tx,
+            ),
+            (503, "queue full\n".to_string())
+        );
+
+        // Drain one item from the queue, then retry delivery-2 -> must succeed with 202.
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                &body,
+                Some("delivery-2"),
+                false,
+                &mut deliveries,
+                &tx,
+            ),
+            (202, "accepted\n".to_string())
+        );
+
+        // Now that delivery-2 was accepted, a duplicate replay returns 200 duplicate.
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                &body,
+                Some("delivery-2"),
+                false,
+                &mut deliveries,
+                &tx,
+            ),
+            (200, "duplicate delivery\n".to_string())
+        );
+
+        // A 400 parse failure must also leave the delivery ID uncached.
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                b"not json",
+                Some("delivery-3"),
+                false,
+                &mut deliveries,
+                &tx,
+            )
+            .0,
+            400
+        );
+        assert_eq!(
+            dispatch_verified_webhook(
+                "pull_request",
+                &body,
+                Some("delivery-3"),
+                false,
+                &mut deliveries,
+                &tx,
+            ),
+            (202, "accepted\n".to_string())
+        );
     }
 }

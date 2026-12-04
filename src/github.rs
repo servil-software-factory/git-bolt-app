@@ -47,17 +47,6 @@ struct CheckRunResp {
 }
 
 #[derive(Deserialize)]
-struct CommitPrBase {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct CommitPrResp {
-    number: u64,
-    base: CommitPrBase,
-}
-
-#[derive(Deserialize)]
 struct PermissionResp {
     permission: String,
 }
@@ -848,6 +837,12 @@ impl GitHubAppConfig {
         Ok(resp.token)
     }
 
+    fn repo_path(owner: &str, repo: &str) -> Result<String, String> {
+        validate_repo_segment("owner", owner)?;
+        validate_repo_segment("repo", repo)?;
+        Ok(format!("/repos/{owner}/{repo}"))
+    }
+
     /// Resolve `(pr_number, base_sha)` for a commit when a `check_suite` or `check_run` rerequest
     /// omits `pull_requests` (e.g., fork PRs). Returns `None` if no associated PR exists.
     pub fn resolve_pr_for_commit(
@@ -857,12 +852,11 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<Option<(u64, String)>, String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         validate_commit_sha(head_sha)?;
-        let prs: Vec<CommitPrResp> = self.call_json(
+        let prs: Vec<crate::webhook::AssociatedPr> = self.call_json(
             "GET",
-            &format!("/repos/{owner}/{repo}/commits/{head_sha}/pulls"),
+            &format!("{base}/commits/{head_sha}/pulls"),
             token,
             None,
             "resolve_pr_for_commit",
@@ -878,8 +872,7 @@ impl GitHubAppConfig {
         repo: &str,
         head_sha: &str,
     ) -> Result<u64, String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         validate_commit_sha(head_sha)?;
         let payload = json!({
             "name": CHECK_RUN_NAME,
@@ -892,7 +885,7 @@ impl GitHubAppConfig {
         });
         let resp: CheckRunResp = self.call_json(
             "POST",
-            &format!("/repos/{owner}/{repo}/check-runs"),
+            &format!("{base}/check-runs"),
             token,
             Some(payload),
             "create_check_run",
@@ -912,8 +905,7 @@ impl GitHubAppConfig {
         title: &str,
         summary: &str,
     ) -> Result<(), String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         let payload = json!({
             "status": "completed",
             "conclusion": conclusion,
@@ -921,7 +913,7 @@ impl GitHubAppConfig {
         });
         self.send_request(
             "PATCH",
-            &format!("/repos/{owner}/{repo}/check-runs/{check_run_id}"),
+            &format!("{base}/check-runs/{check_run_id}"),
             token,
             Some(payload),
             "complete_check_run",
@@ -938,14 +930,13 @@ impl GitHubAppConfig {
         repo: &str,
         username: &str,
     ) -> Result<String, String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         if !crate::webhook::is_valid_github_login(username) {
             return Err("invalid username path segment".to_string());
         }
         let resp: PermissionResp = self.call_json(
             "GET",
-            &format!("/repos/{owner}/{repo}/collaborators/{username}/permission"),
+            &format!("{base}/collaborators/{username}/permission"),
             token,
             None,
             "get_collaborator_permission",
@@ -961,11 +952,10 @@ impl GitHubAppConfig {
         repo: &str,
         pr_number: u64,
     ) -> Result<PullRequestDetails, String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         let resp: PullRequestResp = self.call_json(
             "GET",
-            &format!("/repos/{owner}/{repo}/pulls/{pr_number}"),
+            &format!("{base}/pulls/{pr_number}"),
             token,
             None,
             "get_pull_request",
@@ -1003,12 +993,11 @@ impl GitHubAppConfig {
         pr_number: u64,
         body: &str,
     ) -> Result<(), String> {
-        validate_repo_segment("owner", owner)?;
-        validate_repo_segment("repo", repo)?;
+        let base = Self::repo_path(owner, repo)?;
         let payload = json!({ "body": body });
         self.send_request(
             "POST",
-            &format!("/repos/{owner}/{repo}/issues/{pr_number}/comments"),
+            &format!("{base}/issues/{pr_number}/comments"),
             token,
             Some(payload),
             "post_issue_comment",
@@ -1017,31 +1006,37 @@ impl GitHubAppConfig {
     }
 }
 
-/// Encode bytes using unpadded URL-safe Base64 (RFC 4648 §5) for JWT segments.
-fn base64url_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
-    let (chunks, rem) = input.as_chunks::<3>();
-    for c in chunks {
-        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-    }
-    match rem {
-        [b0] => {
-            out.push(TABLE[(b0 >> 2) as usize] as char);
-            out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
+pub(crate) const BASE64_STD: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Encode bytes using RFC 4648 Base64 with the supplied alphabet and optional `=` padding.
+pub(crate) fn base64_encode(input: &[u8], table: &[u8; 64], pad: bool) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(table[((n >> 18) & 0x3f) as usize] as char);
+        out.push(table[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(table[((n >> 6) & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
         }
-        [b0, b1] => {
-            out.push(TABLE[(b0 >> 2) as usize] as char);
-            out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-            out.push(TABLE[((b1 & 0x0f) << 2) as usize] as char);
+        if chunk.len() > 2 {
+            out.push(table[(n & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
         }
-        _ => {}
     }
     out
+}
+
+/// Encode bytes using unpadded URL-safe Base64 (RFC 4648 §5) for JWT segments.
+fn base64url_encode(input: &[u8]) -> String {
+    base64_encode(input, BASE64_URL, false)
 }
 
 /// Decode standard Base64 (RFC 4648 §4) ignoring ASCII line breaks/spaces, rejecting
@@ -1493,32 +1488,7 @@ mod tests {
     }
 
     fn base64_standard_encode(input: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        let (chunks, rem) = input.as_chunks::<3>();
-        for c in chunks {
-            let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-        }
-        match rem {
-            [b0] => {
-                out.push(TABLE[(b0 >> 2) as usize] as char);
-                out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
-                out.push_str("==");
-            }
-            [b0, b1] => {
-                out.push(TABLE[(b0 >> 2) as usize] as char);
-                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-                out.push(TABLE[((b1 & 0x0f) << 2) as usize] as char);
-                out.push('=');
-            }
-            _ => {}
-        }
-        out
+        base64_encode(input, BASE64_STD, true)
     }
 
     fn extract_pkcs1_from_pkcs8_rsa(pkcs8: &[u8]) -> &[u8] {

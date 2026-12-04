@@ -34,33 +34,28 @@ const MAX_QUEUE_LEN: usize = 64;
 const DELIVERY_TTL: Duration = Duration::from_secs(600);
 const MAX_DELIVERY_CACHE: usize = 10_000;
 
+#[derive(Default)]
 struct DeliveryCache {
-    seen: Mutex<HashMap<String, Instant>>,
+    seen: HashMap<String, Instant>,
 }
 
 impl DeliveryCache {
-    fn new() -> Self {
-        Self {
-            seen: Mutex::new(HashMap::new()),
-        }
-    }
-
     /// Returns `true` if `delivery_id` is new and has been recorded; `false` if duplicate.
-    fn record_if_new(&self, delivery_id: &str) -> bool {
+    fn record_if_new(&mut self, delivery_id: &str) -> bool {
         let now = Instant::now();
-        let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_DELIVERY_CACHE {
-            map.retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_TTL);
-            if map.len() >= MAX_DELIVERY_CACHE {
-                map.clear();
+        if self.seen.len() >= MAX_DELIVERY_CACHE {
+            self.seen
+                .retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_TTL);
+            if self.seen.len() >= MAX_DELIVERY_CACHE {
+                self.seen.clear();
             }
         }
-        if let Some(ts) = map.get(delivery_id)
+        if let Some(ts) = self.seen.get(delivery_id)
             && now.saturating_duration_since(*ts) < DELIVERY_TTL
         {
             return false;
         }
-        map.insert(delivery_id.to_owned(), now);
+        self.seen.insert(delivery_id.to_owned(), now);
         true
     }
 }
@@ -104,7 +99,7 @@ fn run() -> Result<(), String> {
     let cfg = Arc::new(GitHubAppConfig::new(app_id, private_key_pem, api_base));
     let (tx, rx) = mpsc::sync_channel::<WebhookJob>(MAX_QUEUE_LEN);
     let rx = Arc::new(Mutex::new(rx));
-    let deliveries = DeliveryCache::new();
+    let mut deliveries = DeliveryCache::default();
 
     for _ in 0..WORKER_COUNT {
         let cfg_w = Arc::clone(&cfg);
@@ -142,98 +137,80 @@ fn run() -> Result<(), String> {
     );
 
     for mut req in server.incoming_requests() {
-        let method = req.method().clone();
-        let url = req.url().to_string();
-
-        if method == Method::Get && url == "/healthz" {
-            let _ = req.respond(Response::from_string("ok\n").with_status_code(StatusCode(200)));
-            continue;
-        }
-
-        if method != Method::Post || url != "/webhook" {
-            let _ =
-                req.respond(Response::from_string("not found\n").with_status_code(StatusCode(404)));
-            continue;
-        }
-
-        if let Some(len) = req.body_length()
-            && len > MAX_BODY_BYTES
-        {
-            let _ = req.respond(
-                Response::from_string("payload too large\n").with_status_code(StatusCode(413)),
-            );
-            continue;
-        }
-
-        let event_name = header_value(req.headers(), "X-GitHub-Event").unwrap_or_default();
-        let sig = header_value(req.headers(), "X-Hub-Signature-256").unwrap_or_default();
-        let delivery_id = header_value(req.headers(), "X-GitHub-Delivery");
-
-        let mut body = Vec::new();
-        if req
-            .as_reader()
-            .take((MAX_BODY_BYTES + 1) as u64)
-            .read_to_end(&mut body)
-            .is_err()
-        {
-            let _ =
-                req.respond(Response::from_string("bad body\n").with_status_code(StatusCode(400)));
-            continue;
-        }
-        if body.len() > MAX_BODY_BYTES {
-            let _ = req.respond(
-                Response::from_string("payload too large\n").with_status_code(StatusCode(413)),
-            );
-            continue;
-        }
-
-        if !verify_signature(&webhook_secret, &body, &sig) {
-            let _ = req.respond(
-                Response::from_string("invalid signature\n").with_status_code(StatusCode(401)),
-            );
-            continue;
-        }
-
-        if let Some(ref did) = delivery_id
-            && !deliveries.record_if_new(did)
-        {
-            let _ = req.respond(
-                Response::from_string("duplicate delivery\n").with_status_code(StatusCode(200)),
-            );
-            continue;
-        }
-
-        match parse_webhook_job(&event_name, &body) {
-            Ok(Some(WebhookJob::MergeCommand(_))) if !merge_stamping_enabled => {
-                let _ = req.respond(
-                    Response::from_string("merge stamping disabled\n")
-                        .with_status_code(StatusCode(200)),
-                );
-            }
-            Ok(Some(job)) => {
-                if tx.try_send(job).is_ok() {
-                    let _ = req.respond(
-                        Response::from_string("accepted\n").with_status_code(StatusCode(202)),
-                    );
-                } else {
-                    let _ = req.respond(
-                        Response::from_string("queue full\n").with_status_code(StatusCode(503)),
-                    );
-                }
-            }
-            Ok(None) => {
-                let _ = req
-                    .respond(Response::from_string("ignored\n").with_status_code(StatusCode(200)));
-            }
-            Err(e) => {
-                let _ = req.respond(
-                    Response::from_string(format!("{e}\n")).with_status_code(StatusCode(400)),
-                );
-            }
-        }
+        let (code, body) = handle_http_request(
+            &mut req,
+            &webhook_secret,
+            merge_stamping_enabled,
+            &mut deliveries,
+            &tx,
+        );
+        let _ = req.respond(Response::from_string(body).with_status_code(StatusCode(code)));
     }
 
     Ok(())
+}
+
+fn handle_http_request(
+    req: &mut tiny_http::Request,
+    webhook_secret: &[u8],
+    merge_stamping_enabled: bool,
+    deliveries: &mut DeliveryCache,
+    tx: &mpsc::SyncSender<WebhookJob>,
+) -> (u16, String) {
+    let method = req.method().clone();
+    let url = req.url().to_string();
+
+    if method == Method::Get && url == "/healthz" {
+        return (200, "ok\n".into());
+    }
+    if method != Method::Post || url != "/webhook" {
+        return (404, "not found\n".into());
+    }
+    if let Some(len) = req.body_length()
+        && len > MAX_BODY_BYTES
+    {
+        return (413, "payload too large\n".into());
+    }
+
+    let event_name = header_value(req.headers(), "X-GitHub-Event").unwrap_or_default();
+    let sig = header_value(req.headers(), "X-Hub-Signature-256").unwrap_or_default();
+    let delivery_id = header_value(req.headers(), "X-GitHub-Delivery");
+
+    let mut body = Vec::new();
+    if req
+        .as_reader()
+        .take((MAX_BODY_BYTES + 1) as u64)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return (400, "bad body\n".into());
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return (413, "payload too large\n".into());
+    }
+    if !verify_signature(webhook_secret, &body, &sig) {
+        return (401, "invalid signature\n".into());
+    }
+    if let Some(ref did) = delivery_id
+        && !deliveries.record_if_new(did)
+    {
+        return (200, "duplicate delivery\n".into());
+    }
+
+    match parse_webhook_job(&event_name, &body) {
+        Ok(Some(WebhookJob::MergeCommand(_))) if !merge_stamping_enabled => {
+            (200, "merge stamping disabled\n".into())
+        }
+        Ok(Some(job)) => {
+            if tx.try_send(job).is_ok() {
+                (202, "accepted\n".into())
+            } else {
+                (503, "queue full\n".into())
+            }
+        }
+        Ok(None) => (200, "ignored\n".into()),
+        Err(e) => (400, format!("{e}\n")),
+    }
 }
 
 fn header_value(headers: &[Header], name: &str) -> Option<String> {

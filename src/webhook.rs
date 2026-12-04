@@ -19,13 +19,7 @@ pub fn verify_signature(secret: &[u8], body: &[u8], sig_header: &str) -> bool {
 pub fn sign_payload(secret: &[u8], body: &[u8]) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
     let tag = hmac::sign(&key, body);
-    let mut out = String::with_capacity(7 + 64);
-    out.push_str("sha256=");
-    for &b in tag.as_ref() {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    format!("sha256={}", git_bolt::hex::to_hex(tag.as_ref()))
 }
 
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
@@ -182,8 +176,8 @@ struct OwnerRef {
 }
 
 #[derive(Deserialize)]
-struct CommitRef {
-    sha: String,
+pub(crate) struct CommitRef {
+    pub(crate) sha: String,
 }
 
 #[derive(Deserialize)]
@@ -202,16 +196,16 @@ struct PullRequestEvent {
 }
 
 #[derive(Deserialize)]
-struct MinimalPr {
-    number: u64,
-    base: CommitRef,
+pub(crate) struct AssociatedPr {
+    pub(crate) number: u64,
+    pub(crate) base: CommitRef,
 }
 
 #[derive(Deserialize)]
 struct RerequestObj {
     head_sha: String,
     #[serde(default)]
-    pull_requests: Vec<MinimalPr>,
+    pull_requests: Vec<AssociatedPr>,
 }
 
 #[derive(Deserialize)]
@@ -260,23 +254,41 @@ pub fn parse_merge_command_body(body: &str) -> Option<Result<(MergeMode, Option<
     if tokens.first().copied() != Some("/bolt-merge") {
         return None;
     }
-    match tokens.as_slice() {
-        ["/bolt-merge"] | ["/bolt-merge", "merge"] => Some(Ok((MergeMode::Merge, None))),
-        ["/bolt-merge", "squash"] => Some(Ok((MergeMode::Squash, None))),
-        ["/bolt-merge", sha] if is_valid_sha(sha) => {
-            Some(Ok((MergeMode::Merge, Some(sha.to_ascii_lowercase()))))
+    let mut rest = &tokens[1..];
+    let mode = match rest.first().copied() {
+        Some("squash") => {
+            rest = &rest[1..];
+            MergeMode::Squash
         }
-        ["/bolt-merge", "merge", sha] if is_valid_sha(sha) => {
-            Some(Ok((MergeMode::Merge, Some(sha.to_ascii_lowercase()))))
+        Some("merge") => {
+            rest = &rest[1..];
+            MergeMode::Merge
         }
-        ["/bolt-merge", "squash", sha] if is_valid_sha(sha) => {
-            Some(Ok((MergeMode::Squash, Some(sha.to_ascii_lowercase()))))
-        }
+        _ => MergeMode::Merge,
+    };
+    match rest {
+        [] => Some(Ok((mode, None))),
+        [sha] if is_valid_sha(sha) => Some(Ok((mode, Some(sha.to_ascii_lowercase())))),
         _ => Some(Err(
             "invalid /bolt-merge command; expected `/bolt-merge [merge|squash] [<40-hex-head-sha>]`"
                 .to_string(),
         )),
     }
+}
+
+fn validate_repo_installation(
+    event_name: &str,
+    installation: Option<InstallationRef>,
+    repository: &RepoRef,
+) -> Result<u64, String> {
+    let inst = installation.ok_or_else(|| format!("{event_name} event missing installation.id"))?;
+    if !is_valid_github_clone_url(&repository.clone_url) {
+        return Err(format!(
+            "rejected non-GitHub clone_url: {}",
+            repository.clone_url
+        ));
+    }
+    Ok(inst.id)
 }
 
 fn build_target(
@@ -287,13 +299,7 @@ fn build_target(
     base_sha: Option<String>,
     head_sha: String,
 ) -> Result<CheckTarget, String> {
-    let inst = installation.ok_or_else(|| format!("{event_name} event missing installation.id"))?;
-    if !is_valid_github_clone_url(&repository.clone_url) {
-        return Err(format!(
-            "rejected non-GitHub clone_url: {}",
-            repository.clone_url
-        ));
-    }
+    let installation_id = validate_repo_installation(event_name, installation, &repository)?;
     if !is_valid_sha(&head_sha) {
         return Err(format!("{event_name} event contains invalid head_sha"));
     }
@@ -303,7 +309,7 @@ fn build_target(
         return Err(format!("{event_name} event contains invalid base_sha"));
     }
     Ok(CheckTarget {
-        installation_id: inst.id,
+        installation_id,
         owner: repository.owner.login,
         repo: repository.name,
         clone_url: repository.clone_url,
@@ -326,20 +332,13 @@ pub fn parse_webhook_job(event_name: &str, body: &[u8]) -> Result<Option<Webhook
             return Ok(None);
         };
         let (mode, expected_head_sha) = cmd_res?;
-        let inst = ev
-            .installation
-            .ok_or_else(|| "issue_comment event missing installation.id".to_string())?;
-        if !is_valid_github_clone_url(&ev.repository.clone_url) {
-            return Err(format!(
-                "rejected non-GitHub clone_url: {}",
-                ev.repository.clone_url
-            ));
-        }
+        let installation_id =
+            validate_repo_installation("issue_comment", ev.installation, &ev.repository)?;
         if !is_valid_github_login(&ev.comment.user.login) {
             return Err("issue_comment event contains invalid or bot commenter login".to_string());
         }
         return Ok(Some(WebhookJob::MergeCommand(MergeCommand {
-            installation_id: inst.id,
+            installation_id,
             owner: ev.repository.owner.login,
             repo: ev.repository.name,
             clone_url: ev.repository.clone_url,

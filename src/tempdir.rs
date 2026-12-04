@@ -27,13 +27,7 @@ impl TempDir {
             let mut rnd = [0u8; 16];
             aws_lc_rs::rand::fill(&mut rnd)
                 .map_err(|_| io::Error::other("CSPRNG failure generating temp dir name"))?;
-            let mut name = String::with_capacity(prefix.len() + 32);
-            name.push_str(prefix);
-            for b in rnd {
-                use std::fmt::Write;
-                let _ = write!(&mut name, "{b:02x}");
-            }
-            let path = base.join(name);
+            let path = base.join(format!("{prefix}{}", git_bolt::hex::to_hex(&rnd)));
             let mut builder = DirBuilder::new();
             #[cfg(unix)]
             {

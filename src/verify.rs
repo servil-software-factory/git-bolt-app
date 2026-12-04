@@ -113,21 +113,26 @@ pub fn verify_pr_commits(
     if !crate::webhook::is_valid_sha(base_sha) || !crate::webhook::is_valid_sha(head_sha) {
         return Err("base_sha and head_sha must be valid 40- or 64-hex Git OIDs".to_string());
     }
-    let shas = list_commit_range(repo_dir, base_sha, head_sha)?;
+    let range = format!("{base_sha}..{head_sha}");
+    let rev_list = run_git_capture(
+        Some(repo_dir),
+        &["rev-list", "--reverse", &range, "--"],
+        None,
+    )?;
     let mut repo = GitRepo::open(Some(repo_dir)).map_err(|e| format!("open repo: {e}"))?;
     let ctx = ContextKeys::default();
     let mut session = VerifySession::new(false);
-    let mut commits = Vec::with_capacity(shas.len());
+    let mut commits = Vec::new();
 
-    for sha_str in shas {
-        let oid = GitOid::from_hex(&sha_str, repo.object_format)
+    for sha_str in rev_list.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let oid = GitOid::from_hex(sha_str, repo.object_format)
             .map_err(|e| format!("invalid commit OID {sha_str}: {e}"))?;
         let report =
             inspect_commit_chain_in_session_oid(&mut repo, &ctx, &oid, None, true, &mut session)
                 .map_err(|e| format!("object store read error at {sha_str}: {e:?}"))?;
         let blake3_id = report.digest.map(|d| to_hex(&d));
         commits.push(CommitCheck {
-            sha1: sha_str,
+            sha1: sha_str.to_owned(),
             blake3_id,
             status: report.status,
         });
@@ -136,24 +141,28 @@ pub fn verify_pr_commits(
     Ok(PrVerification { commits })
 }
 
-fn list_commit_range(
-    repo_dir: &Path,
-    base_sha: &str,
-    head_sha: &str,
-) -> Result<Vec<String>, String> {
-    let range = format!("{base_sha}..{head_sha}");
-    let stdout = run_git_capture(
-        Some(repo_dir),
-        &["rev-list", "--reverse", &range, "--"],
-        None,
-    )?;
-    let shas: Vec<String> = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-    Ok(shas)
+/// Initialize a bare repository at `bare_dir` and fetch `refspecs` from `remote` using
+/// optional token auth via `GIT_CONFIG_*` environment variables (never argv/disk).
+pub(crate) fn init_and_fetch_bare(
+    bare_dir: &Path,
+    remote: &str,
+    token: Option<&str>,
+    sha256: bool,
+    refspecs: &[&str],
+) -> Result<(), String> {
+    let bare_s = bare_dir.to_string_lossy();
+    let mut init_args = vec!["init", "--bare", "--quiet"];
+    if sha256 {
+        init_args.push("--object-format=sha256");
+    }
+    init_args.push(&bare_s);
+    let _ = run_git_capture(None, &init_args, None)?;
+
+    let mut fetch_args = Vec::with_capacity(5 + refspecs.len());
+    fetch_args.extend(["fetch", "--no-tags", "--quiet", "--", remote]);
+    fetch_args.extend_from_slice(refspecs);
+    let _ = run_git_capture(Some(bare_dir), &fetch_args, token)?;
+    Ok(())
 }
 
 /// Fetch a GitHub repository into a fresh temporary bare repo using `GIT_CONFIG_*` environment
@@ -172,64 +181,18 @@ pub fn fetch_pr_into_bare_repo(
     if !crate::webhook::is_valid_sha(base_sha) || !crate::webhook::is_valid_sha(head_sha) {
         return Err("invalid base_sha or head_sha".to_string());
     }
-    let bare_s = bare_dir.to_string_lossy();
-    let init_args: Vec<&str> = if head_sha.len() == 64 {
-        vec![
-            "init",
-            "--bare",
-            "--quiet",
-            "--object-format=sha256",
-            &bare_s,
-        ]
-    } else {
-        vec!["init", "--bare", "--quiet", &bare_s]
-    };
-    let _ = run_git_capture(None, &init_args, None)?;
-
     let head_refspec = match pr_number {
         Some(num) => format!("+refs/pull/{num}/head:refs/heads/pr-head"),
         None => format!("+{head_sha}:refs/heads/pr-head"),
     };
     let base_refspec = format!("+{base_sha}:refs/heads/pr-base");
-
-    let _ = run_git_capture(
-        Some(bare_dir),
-        &[
-            "fetch",
-            "--no-tags",
-            "--quiet",
-            "--",
-            clone_url,
-            &head_refspec,
-            &base_refspec,
-        ],
+    init_and_fetch_bare(
+        bare_dir,
+        clone_url,
         Some(install_token),
-    )?;
-    Ok(())
-}
-
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+        head_sha.len() == 64,
+        &[&head_refspec, &base_refspec],
+    )
 }
 
 pub(crate) fn run_git_capture(
@@ -272,11 +235,15 @@ pub(crate) fn run_git_output_with_env(
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
     cmd.env("GIT_CONFIG_SYSTEM", "/dev/null");
+    cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
+    cmd.env("GIT_CONFIG_VALUE_0", "");
     if let Some(tok) = token {
-        let basic = encode_base64(format!("x-access-token:{tok}").as_bytes());
+        let basic = crate::github::base64_encode(
+            format!("x-access-token:{tok}").as_bytes(),
+            crate::github::BASE64_STD,
+            true,
+        );
         cmd.env("GIT_CONFIG_COUNT", "2");
-        cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
-        cmd.env("GIT_CONFIG_VALUE_0", "");
         cmd.env("GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader");
         cmd.env(
             "GIT_CONFIG_VALUE_1",
@@ -284,8 +251,6 @@ pub(crate) fn run_git_output_with_env(
         );
     } else {
         cmd.env("GIT_CONFIG_COUNT", "1");
-        cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
-        cmd.env("GIT_CONFIG_VALUE_0", "");
     }
     for (k, v) in extra_env {
         cmd.env(k, v);

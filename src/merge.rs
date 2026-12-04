@@ -130,27 +130,12 @@ pub fn merge_and_stamp_in_bare_repo(
         return Err("PR head equals base commit; nothing to merge".to_string());
     }
 
-    // Reject already-merged PRs cleanly before doing any work.
-    let anc = run_git_output_with_env(
-        Some(bare_dir),
-        &[
-            "merge-base",
-            "--is-ancestor",
-            req.expected_head_sha,
-            req.expected_base_sha,
-        ],
-        None,
-        &[],
-    )?;
-    if anc.status.code() == Some(0) {
-        return Err("PR head is already an ancestor of the base branch; nothing to merge".into());
-    }
-
     // Inspect every PR commit first: allow plain (`Absent`) and `Verified`, but refuse to bury
     // tampered/malformed/stale/unsupported `bolt-*` headers inside a merge or squash commit.
+    // For valid commits, `base..head` is empty iff `head` is already an ancestor of `base`.
     let pr_check = verify_pr_commits(bare_dir, req.expected_base_sha, req.expected_head_sha)?;
     if pr_check.commits.is_empty() {
-        return Err("no commits found in pull request range".to_string());
+        return Err("PR head is already an ancestor of the base branch; nothing to merge".into());
     }
     let mut pr_author_stamped_count = 0usize;
     for c in &pr_check.commits {
@@ -242,9 +227,11 @@ pub fn merge_and_stamp_in_bare_repo(
         clean_title
     };
 
-    let (author_name, author_email, commit_msg, commit_args): (String, String, String, Vec<&str>) =
-        match req.mode {
-            MergeMode::Merge => (
+    let mut full_args = vec!["commit-tree", &merged_tree, "-p", req.expected_base_sha];
+    let (author_name, author_email, commit_msg) = match req.mode {
+        MergeMode::Merge => {
+            full_args.extend(["-p", req.expected_head_sha]);
+            (
                 req.bot_name.to_string(),
                 req.bot_email.to_string(),
                 format!(
@@ -252,34 +239,23 @@ pub fn merge_and_stamp_in_bare_repo(
                  Merged and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
                     req.pr_number, req.commenter
                 ),
-                vec![
-                    "commit-tree",
-                    &merged_tree,
-                    "-p",
-                    req.expected_base_sha,
-                    "-p",
-                    req.expected_head_sha,
-                ],
-            ),
-            MergeMode::Squash => {
-                let (an, ae) = read_commit_author(bare_dir, req.expected_head_sha)
-                    .unwrap_or_else(|| (req.bot_name.to_string(), req.bot_email.to_string()));
-                (
-                    an,
-                    ae,
-                    format!(
-                        "{subject} (#{})\n\n\
-                     Squashed and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
-                        req.pr_number, req.commenter
-                    ),
-                    vec!["commit-tree", &merged_tree, "-p", req.expected_base_sha],
-                )
-            }
-        };
-
-    let mut full_args = commit_args;
-    full_args.push("-m");
-    full_args.push(&commit_msg);
+            )
+        }
+        MergeMode::Squash => {
+            let (an, ae) = read_commit_author(bare_dir, req.expected_head_sha)
+                .unwrap_or_else(|| (req.bot_name.to_string(), req.bot_email.to_string()));
+            (
+                an,
+                ae,
+                format!(
+                    "{subject} (#{})\n\n\
+                 Squashed and BLAKE3-stamped by git-bolt-app on command from @{}.\n",
+                    req.pr_number, req.commenter
+                ),
+            )
+        }
+    };
+    full_args.extend(["-m", &commit_msg]);
     let plain_commit_sha = run_git_capture_with_env(
         Some(bare_dir),
         &full_args,
@@ -366,50 +342,28 @@ where
         return Err("invalid base or head SHA".to_string());
     }
 
-    let _ = run_git_capture(
-        None,
-        &["init", "--bare", "--quiet", &bare_dir.to_string_lossy()],
-        None,
-    )?;
-
     let base_refspec = format!("+refs/heads/{}:refs/heads/pr-base", req.base_ref);
     let head_refspec = format!("+refs/pull/{}/head:refs/heads/pr-head", req.pr_number);
-    let _ = run_git_capture(
-        Some(bare_dir),
-        &[
-            "fetch",
-            "--no-tags",
-            "--quiet",
-            "--",
-            remote,
-            &base_refspec,
-            &head_refspec,
-        ],
+    crate::verify::init_and_fetch_bare(
+        bare_dir,
+        remote,
         install_token,
+        false,
+        &[&base_refspec, &head_refspec],
     )?;
 
-    let live_base = run_git_capture(Some(bare_dir), &["rev-parse", "refs/heads/pr-base"], None)?
-        .trim()
-        .to_ascii_lowercase();
-    if !live_base.eq_ignore_ascii_case(req.expected_base_sha) {
-        return Err(format!(
-            "base branch `{}` moved concurrently (expected {}, fetched {}); re-run `/bolt-merge`",
-            req.base_ref,
-            &req.expected_base_sha[..12],
-            &live_base[..live_base.len().min(12)]
-        ));
-    }
-    let live_head = run_git_capture(Some(bare_dir), &["rev-parse", "refs/heads/pr-head"], None)?
-        .trim()
-        .to_ascii_lowercase();
-    if !live_head.eq_ignore_ascii_case(req.expected_head_sha) {
-        return Err(format!(
-            "PR #{} head moved concurrently (expected {}, fetched {}); re-run `/bolt-merge`",
-            req.pr_number,
-            &req.expected_head_sha[..12],
-            &live_head[..live_head.len().min(12)]
-        ));
-    }
+    verify_fetched_ref(
+        bare_dir,
+        "refs/heads/pr-base",
+        req.expected_base_sha,
+        &format!("base branch `{}`", req.base_ref),
+    )?;
+    verify_fetched_ref(
+        bare_dir,
+        "refs/heads/pr-head",
+        req.expected_head_sha,
+        &format!("PR #{} head", req.pr_number),
+    )?;
 
     let result = merge_and_stamp_in_bare_repo(bare_dir, req)?;
 
@@ -426,6 +380,25 @@ where
     )?;
 
     Ok(result)
+}
+
+fn verify_fetched_ref(
+    bare_dir: &Path,
+    refname: &str,
+    expected_sha: &str,
+    label: &str,
+) -> Result<(), String> {
+    let live = run_git_capture(Some(bare_dir), &["rev-parse", refname], None)?
+        .trim()
+        .to_ascii_lowercase();
+    if !live.eq_ignore_ascii_case(expected_sha) {
+        return Err(format!(
+            "{label} moved concurrently (expected {}, fetched {}); re-run `/bolt-merge`",
+            &expected_sha[..12],
+            &live[..live.len().min(12)]
+        ));
+    }
+    Ok(())
 }
 
 /// Sanitize an error message before embedding it inside a fenced Markdown PR comment.

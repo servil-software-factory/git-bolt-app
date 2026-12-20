@@ -3,7 +3,6 @@
 use git_bolt::canonical::ContextKeys;
 use git_bolt::chain::{CommitmentStatus, VerifySession, inspect_commit_chain_in_session_oid};
 use git_bolt::git::{GitOid, GitRepo};
-use git_bolt::hex::to_hex;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -82,7 +81,7 @@ impl PrVerification {
                 }
                 CommitmentStatus::Absent => {
                     md.push_str(&format!(
-                        "| `{short}` | **Missing** | No `bolt-tree`/`bolt-parent` headers |\n"
+                        "| `{short}` | **Missing** | No `bolt-links` / `bolt-tree` / `bolt-parent` headers |\n"
                     ));
                 }
                 CommitmentStatus::Stale => {
@@ -163,9 +162,9 @@ impl PrVerification {
                     "\n### How to fix missing headers\n\n\
                      Check `git bolt --version` and your existing hooks. To stamp future commits \
                      in this repository, use the command for your installed CLI on Git 2.56+.\n\n\
-                     - **2.x** `git bolt enable --local --stamp-commits`\n\
+                     - **2.x–5.x** `git bolt enable --local --stamp-commits`\n\
                      - **1.x** `git bolt enable --local`\n\n\
-                     On 2.x, `--local` alone enables verification without stamping. \
+                     On 2.x+, `--local` alone enables verification without stamping. \
                      Stamping changes commit IDs and can prompt you to sign again.\n\n\
                      Existing PR commits still need valid headers. Coordinate with the maintainer \
                      before rewriting shared history.\n",
@@ -209,7 +208,10 @@ pub fn verify_pr_commits(
         let report =
             inspect_commit_chain_in_session_oid(&mut repo, &ctx, &oid, None, true, &mut session)
                 .map_err(|e| format!("object store read error at {sha_str}: {e:?}"))?;
-        let blake3_id = report.digest.map(|d| to_hex(&d));
+        let blake3_id = session
+            .links(&oid)
+            .and_then(|l| l.digest)
+            .map(|d| d.to_crockford());
         commits.push(CommitCheck {
             sha1: sha_str.to_owned(),
             blake3_id,

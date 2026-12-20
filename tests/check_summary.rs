@@ -4,7 +4,7 @@ use git_bolt_app::verify::{CommitCheck, PrVerification};
 fn row(status: CommitmentStatus) -> CommitCheck {
     CommitCheck {
         sha1: "a".repeat(40),
-        blake3_id: (status == CommitmentStatus::Verified).then(|| "b".repeat(64)),
+        blake3_id: (status == CommitmentStatus::Verified).then(|| "b".repeat(52)),
         status,
     }
 }

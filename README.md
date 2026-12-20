@@ -11,9 +11,9 @@ On every `pull_request` (`opened`, `synchronize`, `reopened`) and `check_suite` 
 1. Verifies GitHub's `X-Hub-Signature-256` HMAC-SHA256 signature in constant time.
 2. Mints a short-lived RS256 App JWT and installation token, and creates a **`git-bolt`** Check Run on `head_sha`.
 3. Fetches `base_sha` and `refs/pull/<n>/head` (supporting both same-repo and fork PRs) into an isolated temporary bare repo without exposing the token in `argv` or disk config.
-4. Verifies **every commit** in `base_sha..head_sha` using `git_bolt::chain::inspect_commit_chain_in_session` (shared `VerifySession`, directly linked to `servil-software-factory/git-bolt` — zero re-implementation of `git-bolt-blake3-v1`):
-   - **Pass (`success`):** every commit in the PR has `CommitmentStatus::Verified` (valid `bolt-tree` and `bolt-parent` BLAKE3 commitments matching all blobs, trees, and parents).
-   - **Fail (`failure`):** any commit is missing headers (`Absent`), `Stale`, `Malformed`, `Unsupported`, or fails BLAKE3 verification (`DigestMismatch`). The Check Run summary lists each commit's ID, status and BLAKE3 ID or failure reason. When all failures are missing headers, it shows the local stamping commands for git-bolt 1.x and 2.x. Other failures require review before changing history.
+4. Verifies **every commit** in `base_sha..head_sha` using `git_bolt::chain::inspect_commit_chain_in_session_oid` (shared `VerifySession`, directly linked to `servil-software-factory/git-bolt` 5.1.0 — zero re-implementation of `git-bolt-blake3-v3`/`v1`):
+   - **Pass (`success`):** every commit in the PR has `CommitmentStatus::Verified` (valid `bolt-links` or historical `bolt-tree`/`bolt-parent` BLAKE3 commitments matching all blobs, trees, and parents) and displays its canonical 52-character lowercase Crockford Base32 BLAKE3 ID.
+   - **Fail (`failure`):** any commit is missing headers (`Absent`), `Stale`, `Malformed`, `Unsupported`, or fails BLAKE3 verification (`DigestMismatch`). The Check Run summary lists each commit's ID, status and BLAKE3 ID or failure reason. When all failures are missing headers, it shows the local stamping commands for git-bolt 1.x and 2.x–5.x. Other failures require review before changing history.
 
 ## Enforcing in GitHub PR merge rules (Rulesets / Branch Protection)
 
@@ -50,8 +50,8 @@ non-draft, and cleanly mergeable with all required checks and reviews satisfied
 `git merge-tree --write-tree` + `git commit-tree` (zero working-tree checkout), rejects any PR
 containing tampered/malformed `bolt-*` headers, stamps the resulting commit with `git-bolt`,
 strictly verifies the full commitment chain, re-checks live PR state immediately before pushing,
-pushes fast-forward (never `--force`) to the base branch, and posts the canonical 64-hex BLAKE3
-ID on the PR.
+pushes fast-forward (never `--force`) to the base branch, and posts the canonical 52-character
+Crockford Base32 BLAKE3 ID on the PR.
 
 **Reliance boundary:** When a contributor stamps locally with `git-bolt`, the BLAKE3 chain extends
 end-to-end from the author's machine. When `/bolt-merge` merges a plain PR without author-side

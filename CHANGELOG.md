@@ -2,6 +2,11 @@
 
 All notable changes to `git-bolt-app` are documented in this file.
 
+## Unreleased
+
+- Upgraded dependency from `git-bolt 3.0.1` to `git-bolt 5.1.0` (`5.1.0+b3-axsb5fpysv9bvxnpdp6c336bgcdjeh4gxhrv2vwksy1hggnf1n0g`), bringing in all `v4.0.0`/`v5.0.0`/`v5.1.0` pre-registered audit hardening, fallible streaming object reads, and parallel cold walks.
+- Check Run summaries and `/bolt-merge` comments now report `git-bolt 5`'s canonical 52-character lowercase Crockford Base32 stamp-invariant BLAKE3 commit ID (`b3:`) matching `git bolt id`.
+
 ## 0.1.0 — 2026-12-13 (Initial Pre-1.0 Release)
 
 ### Features

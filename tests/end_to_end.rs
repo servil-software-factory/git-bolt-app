@@ -1,7 +1,10 @@
+use git_bolt::base32::is_lower_crockford;
 use git_bolt::canonical::ContextKeys;
-use git_bolt::chain::{CommitmentStatus, add_blake3_headers_to_commit, verify_commit_chain};
-use git_bolt::git::{GitRepo, ObjKind};
-use git_bolt::hex::decode_lower_hex;
+use git_bolt::chain::{
+    CommitmentStatus, VerifySession, add_blake3_headers_to_commit,
+    verify_commit_chain_in_session_oid,
+};
+use git_bolt::git::{GitOid, GitRepo, ObjKind};
 use git_bolt_app::merge::{MergeRequest, execute_merge_against_remote, sanitize_comment_error};
 use git_bolt_app::tempdir::TempDir;
 use git_bolt_app::verify::{CommitCheck, PrVerification, verify_pr_commits};
@@ -18,6 +21,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_BOLT_SKIP_HOOK", "1")
         .env("GIT_AUTHOR_NAME", "Test User")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test User")
@@ -42,10 +48,10 @@ fn commit_plain(dir: &Path, file: &str, content: &str, msg: &str) -> String {
 
 fn commit_with_bolt(dir: &Path, file: &str, content: &str, msg: &str) -> String {
     let plain_sha = commit_plain(dir, file, content, msg);
-    let oid = decode_lower_hex::<20>(&plain_sha).unwrap();
     let mut repo = GitRepo::open(Some(dir)).unwrap();
+    let oid = GitOid::from_hex(&plain_sha, repo.object_format).unwrap();
     let new_oid = add_blake3_headers_to_commit(&mut repo, &oid).unwrap();
-    let new_hex = git_bolt::hex::to_hex(&new_oid);
+    let new_hex = new_oid.to_hex();
     git(dir, &["reset", "--hard", "-q", &new_hex]);
     new_hex
 }
@@ -126,8 +132,18 @@ fn pr_with_all_bolt_commits_passes_verification() {
     assert_eq!(res.commits.len(), 2);
     assert_eq!(res.commits[0].sha1, c1);
     assert_eq!(res.commits[1].sha1, c2);
-    assert!(res.commits[0].blake3_id.is_some());
-    assert!(res.commits[1].blake3_id.is_some());
+    assert!(
+        res.commits[0]
+            .blake3_id
+            .as_deref()
+            .is_some_and(|id| id.len() == 52 && is_lower_crockford(id))
+    );
+    assert!(
+        res.commits[1]
+            .blake3_id
+            .as_deref()
+            .is_some_and(|id| id.len() == 52 && is_lower_crockford(id))
+    );
     let (title, summary) = res.to_check_output();
     assert!(title.contains("All 2 commit(s) carry valid git-bolt BLAKE3 commitments"));
     assert!(summary.contains("Verified"));
@@ -152,7 +168,7 @@ fn pr_with_plain_headerless_commit_fails_and_names_offender() {
     assert!(title.contains("1 of 2 commit(s) failed"));
     assert!(summary.contains(&c2_plain[..12]));
     assert!(summary.contains("How to fix missing headers"));
-    assert!(summary.contains("**2.x** `git bolt enable --local --stamp-commits`"));
+    assert!(summary.contains("**2.x–5.x** `git bolt enable --local --stamp-commits`"));
     assert!(summary.contains("**1.x** `git bolt enable --local`"));
     assert!(!summary.contains("git rebase"));
     assert!(!summary.contains("git push"));
@@ -188,9 +204,9 @@ fn pr_with_tampered_bolt_tree_header_fails_with_digest_mismatch() {
 
     let repo = GitRepo::open(Some(tmp.path())).unwrap();
     let bad_oid = repo
-        .hash_object_write(ObjKind::Commit, tampered.as_bytes())
+        .hash_object_write_oid(ObjKind::Commit, tampered.as_bytes())
         .unwrap();
-    let bad_hex = git_bolt::hex::to_hex(&bad_oid);
+    let bad_hex = bad_oid.to_hex();
     git(tmp.path(), &["reset", "--hard", "-q", &bad_hex]);
 
     let res = verify_pr_commits(tmp.path(), &base, &bad_hex).unwrap();
@@ -421,20 +437,28 @@ fn merge_time_stamping_creates_verified_merge_and_squash_commits_and_pushes_ff()
     let parents = git(remote.path(), &["show", "-s", "--format=%P", &remote_tip]);
     assert_eq!(parents, format!("{base_sha} {head_sha}"));
 
-    let tip_oid = decode_lower_hex::<20>(&remote_tip).unwrap();
     let mut remote_repo = GitRepo::open(Some(remote.path())).unwrap();
-    let report = verify_commit_chain(
+    let tip_oid = GitOid::from_hex(&remote_tip, remote_repo.object_format).unwrap();
+    let mut session = VerifySession::new(false);
+    let report = verify_commit_chain_in_session_oid(
         &mut remote_repo,
         &ContextKeys::default(),
         &tip_oid,
         None,
-        false,
         true,
+        &mut session,
     )
     .unwrap();
     assert_eq!(report.status, CommitmentStatus::Verified);
+    assert_eq!(res.blake3_id.len(), 52);
+    assert!(is_lower_crockford(&res.blake3_id));
     assert_eq!(
-        git_bolt::hex::to_hex(&report.digest.unwrap()),
+        session
+            .links(&tip_oid)
+            .unwrap()
+            .digest
+            .unwrap()
+            .to_crockford(),
         res.blake3_id
     );
     let comment = res.to_comment_markdown("main", "alice");
@@ -506,9 +530,9 @@ fn merge_time_stamping_refuses_tampered_pr_conflicts_and_concurrent_base_advance
     );
     let wrepo = GitRepo::open(Some(work.path())).unwrap();
     let bad_oid = wrepo
-        .hash_object_write(ObjKind::Commit, tampered.as_bytes())
+        .hash_object_write_oid(ObjKind::Commit, tampered.as_bytes())
         .unwrap();
-    let bad_hex = git_bolt::hex::to_hex(&bad_oid);
+    let bad_hex = bad_oid.to_hex();
     git(
         work.path(),
         &[

@@ -178,6 +178,12 @@ criteria = "agent-safe-to-deploy"
 delta = "2.0.0 -> 3.0.1"
 notes = "First-party Servil Software Factory release v3.0.1+blake3-63f254a8c4d9872aa9646253438c886404ae483b71319748d4b4716ad33c5f77 (commit 8a35bbe4; 4-machine reproducible .crate SHA-256 05047a0780fa7f6cf1cca9c40d46a8d16169a297a26e4a077c109ec87a09739e): copy-safe bolt-links blake3-v3 commit headers, GBFR v4 durable frontier checkpoints (161x on 60k-commit warm hooks), fail-closed tree-mode fix (GHSA-7ppm-c92j-8qw4), hook GIT_DIR fix (#168), #![forbid(unsafe_code)], single runtime dep blake3-servil-core 0.20.0, 0 cargo-vet exemptions, 194/194 nextest, 67/67 controls, Lean 4.36.0 proofs, and two published Chapter 5 pre-registered 3-family audits (audits/v3.0.0 + audits/v3.0.0-r2)."
 
+[[audits.git-bolt]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+delta = "3.0.1 -> 5.1.0+b3-axsb5fpysv9bvxnpdp6c336bgcdjeh4gxhrv2vwksy1hggnf1n0g"
+notes = "First-party Servil Software Factory release v5.1.0+b3-419p3zgycyk9zka1c2k0vrafaxp3hwsryavse6wvcs2wgnctrv40 (commit 009f5d00; 5-builder reproducible .crate SHA-256 4e4faf2a524e7c4523040e08cb2dfbac178d73e37643e97692f74e733292edcc, BLAKE3 2647e246646ebfe902d8b2c74aa64b02ccebaf92f879b4d40de1bdf38faa0077): unified 52-char Crockford Base32 H3 identity, pure-binary Notebook + single-fdatasync write-ahead log (wal.nb), refs/bolt/index v2, multi-worker parallel cold walk, honest exit-code taxonomy (0/1/2/3/4), #![forbid(unsafe_code)], sole runtime dep blake3-servil-core 0.20.0, 0 cargo-vet exemptions, 278/278 nextest, 122/122 controls, Lean 4 proofs, Simplicity Audits, and published Wayback-archived pre-registered 3-family audits (v4.0.0, v5.0.0, v5.1.0; 0 Critical)."
+
 [[audits.icu_locale_core]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"

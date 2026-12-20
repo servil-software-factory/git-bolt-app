@@ -13,10 +13,10 @@ use crate::verify::{
 use crate::webhook::{MergeMode, is_valid_branch_name, is_valid_github_clone_url, is_valid_sha};
 use git_bolt::canonical::ContextKeys;
 use git_bolt::chain::{
-    CommitmentStatus, add_blake3_headers_to_commit_oid, verify_commit_chain_oid,
+    CommitmentStatus, VerifySession, add_blake3_headers_to_commit,
+    verify_commit_chain_in_session_oid,
 };
 use git_bolt::git::{GitOid, GitRepo};
-use git_bolt::hex::to_hex;
 use std::path::Path;
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -279,21 +279,24 @@ pub fn merge_and_stamp_in_bare_repo(
     let mut repo = GitRepo::open(Some(bare_dir)).map_err(|e| format!("open bare repo: {e}"))?;
     let plain_oid = GitOid::from_hex(&plain_commit_sha, repo.object_format)
         .map_err(|e| format!("invalid plain commit OID {plain_commit_sha}: {e}"))?;
-    let stamped_oid = add_blake3_headers_to_commit_oid(&mut repo, &plain_oid)
-        .map_err(|e| format!("stamp merge commit with git-bolt: {e}"))?;
+    let stamped_oid = add_blake3_headers_to_commit(&mut repo, &plain_oid)
+        .map_err(|e| format!("stamp merge commit with git-bolt: {}", e.message))?;
     let ctx = ContextKeys::default();
-    let report = verify_commit_chain_oid(&mut repo, &ctx, &stamped_oid, None, false, true)
-        .map_err(|e| format!("verify stamped commit: {e:?}"))?;
+    let mut session = VerifySession::new(false);
+    let report =
+        verify_commit_chain_in_session_oid(&mut repo, &ctx, &stamped_oid, None, true, &mut session)
+            .map_err(|e| format!("verify stamped commit: {e:?}"))?;
     if report.status != CommitmentStatus::Verified {
         return Err(format!(
             "stamped merge commit failed strict self-verification: {:?}",
             report.status
         ));
     }
-    let blake3_id = report
-        .digest
-        .map(|d| to_hex(&d))
-        .ok_or_else(|| "verified stamped commit missing BLAKE3 digest".to_string())?;
+    let blake3_id = session
+        .links(&stamped_oid)
+        .and_then(|l| l.digest)
+        .map(|d| d.to_crockford())
+        .ok_or_else(|| "verified stamped commit missing canonical BLAKE3 ID".to_string())?;
 
     Ok(MergeStampResult {
         plain_commit_sha,
